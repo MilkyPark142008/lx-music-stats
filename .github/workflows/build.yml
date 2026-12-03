@@ -1,0 +1,145 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      # ubuntu-latest 已预装完整 Android SDK（/usr/local/lib/android/sdk）。
+      # setup-android@v3 会因 "Wrong version in preinstalled sdkmanager" 重新下载旧版
+      # cmdline-tools 16.0，并在它内部的 --licenses 交互提示处卡住
+      # （日志里的 "7 of 8 SDK package licenses not accepted / Review licenses (y/N)?"）。
+      # 这里完全绕开该 action：直接写许可证文件 + 用预装 sdkmanager 静默装缺失包。
+      - name: 配置 Android SDK（绕开 setup-android 的许可交互）
+        shell: bash
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"         >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+          # 直接落许可证文件，彻底避免任何交互式 --licenses 提示
+          mkdir -p "$ANDROID_HOME/licenses"
+          printf '%s\n' \
+            '8933bad161af4178b1185d1a37fbf41ea5269c55' \
+            '24333f8a63b6825ea9c5514f83c2829b004d1a5e37' \
+            'd56f5187479451eabf01fb78af6dfcb131a6481e' \
+            > "$ANDROID_HOME/licenses/android-sdk-license"
+          printf '%s\n' '84831b9409646a918e30573bab4c9c91346e8' \
+            > "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          printf '%s\n' '601085b94cd77f0f9973cc6138d7d4f9a1b4e09' \
+            > "$ANDROID_HOME/licenses/android-googletv-license"
+          printf '%s\n' '33b6a2b64607f11b759f316ef9d31946d2e1f0b5' \
+            > "$ANDROID_HOME/licenses/android-sdk-arm-dbt-license"
+
+          SDKM=""
+          for c in "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+                   "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" \
+                   "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$c" ] && [ -x "$c" ]; then SDKM="$c"; break; fi
+          done
+          if [ -z "$SDKM" ]; then
+            echo "::error::找不到 sdkmanager，ANDROID_HOME=$ANDROID_HOME"
+            ls -la "$ANDROID_HOME" || true
+            exit 1
+          fi
+          echo "sdkmanager: $SDKM"
+          "$SDKM" --version || true
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKM" --install "platform-tools" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "已安装的关键包："
+          "$SDKM" --list_installed 2>/dev/null | grep -E 'platforms;android-34|build-tools;34|platform-tools' || true
+
+      # 关键：GitHub 仓库里 gradlew 常丢失可执行位（Windows 提交 / zip 解压后 add 都会这样）
+      # 直接 chmod，避免 "Permission denied: ./gradlew"
+      - name: 预检工程完整性
+        shell: bash
+        run: |
+          chmod +x gradlew
+          # Windows 提交可能带 CRLF，会导致 bad interpreter: /bin/sh^M
+          sed -i 's/\r$//' gradlew
+          set -e
+          missing=0
+          for f in \
+            gradlew \
+            gradle/wrapper/gradle-wrapper.jar \
+            gradle/wrapper/gradle-wrapper.properties \
+            settings.gradle.kts \
+            build.gradle.kts \
+            app/build.gradle.kts \
+            app/debug.keystore \
+            app/src/main/AndroidManifest.xml \
+            app/src/main/java/com/lxstats/MainActivity.kt
+          do
+            if [ ! -f "$f" ]; then
+              echo "::error::缺少文件：$f —— 请确认推送时把工程根目录下所有文件（含隐藏的 .github、gradle 目录）都提交了"
+              missing=1
+            else
+              echo "OK  $f"
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo "--- Java ---";    java -version 2>&1
+          echo "--- Gradle wrapper ---"; cat gradle/wrapper/gradle-wrapper.properties
+
+      - name: 构建 Debug APK
+        shell: bash
+        run: |
+          chmod +x gradlew
+          sed -i 's/\r$//' gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon --console=plain 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: 失败时输出完整构建日志
+        if: failure()
+        shell: bash
+        run: |
+          echo "========== Gradle 完整输出（最后 200 行）=========="
+          tail -n 200 build.log 2>/dev/null || echo "没有 build.log"
+          echo "========== 产物目录 =========="
+          ls -laR app/build/outputs 2>/dev/null || echo "没有产物"
+
+      - name: 上传构建日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-log
+          path: build.log
+          if-no-files-found: warn
+
+      - name: 上传 APK 制品
+        uses: actions/upload-artifact@v4
+        with:
+          name: lx-music-stats-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 打标签时发布 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: LXstats ${{ github.ref_name }}
+          files: app/build/outputs/apk/debug/app-debug.apk
+          generate_release_notes: true
