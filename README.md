@@ -90,6 +90,8 @@ git tag v1.0 && git push origin v1.0
 | `Keystore file ... debug.keystore not found` | 漏传 `app/debug.keystore`（**它故意不在 .gitignore 里**） | 完整覆盖工程后重新 push |
 | `缺少文件：...` | 只推了部分文件，或漏了隐藏目录 | 必须用 `cp -a lx-music-stats/. .`，把 `.github/`、`.gitignore`、`gradle/` 一起带过去 |
 | `SDK location not found` | SDK 没装好 | workflow 已显式装 `platform-tools` + `platforms;android-34` + `build-tools;34.0.0` |
+| `Wrong version in preinstalled sdkmanager` + `7 of 8 SDK package licenses not accepted` + `Review licenses that have not been accepted (y/N)?` | `android-actions/setup-android@v3` 嫌 runner 预装的 cmdline-tools 20.0 版本不对，自己下载旧版 16.0，然后**内部的 `--licenses` 没人喂 `y`**，卡在交互提示 | 已**彻底删掉 setup-android@v3**：GitHub runner 本来就带完整 SDK，现在直接写许可证文件 + 用预装 sdkmanager 静默装缺失包，零交互 |
+| `Keystore was tampered with, or password was incorrect` / `Invalid keystore format` | `debug.keystore` 是 PKCS12，AGP 默认按 JKS 读 | `app/build.gradle.kts` 已显式 `storeType = "PKCS12"` |
 
 失败时 Actions 会额外产出 `build-failure-log` 制品，里面是完整 Gradle 输出，可直接下载。
 
