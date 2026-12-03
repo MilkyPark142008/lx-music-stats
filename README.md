@@ -78,6 +78,23 @@ git tag v1.0 && git push origin v1.0
 
 下载到电脑后改名为 `lx-music-stats.apk` 即可安装。仓库内 `app/debug.keystore` 保证每次 CI 构建签名一致，覆盖安装不会提示签名冲突。
 
+### Actions 构建报错排查
+
+新版 workflow 已内置**预检 + 完整日志输出**，先按下面顺序看：
+
+| 日志里的关键字 | 原因 | 处理 |
+|---|---|---|
+| `Permission denied: ./gradlew` | 仓库里 `gradlew` 丢了可执行位（Windows 提交 / zip 解压后重新 add 最常见） | workflow 已自动 `chmod +x gradlew`；本地也可 `git update-index --chmod=+x gradlew && git commit -m "fix wrapper" && git push` |
+| `Could not download gradle-8.2-bin.zip` / `Read timed out` | wrapper 下载超时 | 已把 `gradle-wrapper.properties` 的 `networkTimeout` 从 10 秒放宽到 60 秒 |
+| `Could not find or load main class org.gradle.wrapper.GradleWrapperMain` | `gradle/wrapper/gradle-wrapper.jar` 没推上去 | 预检会直接报「缺少文件」；重新完整覆盖工程 |
+| `Keystore file ... debug.keystore not found` | 漏传 `app/debug.keystore`（**它故意不在 .gitignore 里**） | 完整覆盖工程后重新 push |
+| `缺少文件：...` | 只推了部分文件，或漏了隐藏目录 | 必须用 `cp -a lx-music-stats/. .`，把 `.github/`、`.gitignore`、`gradle/` 一起带过去 |
+| `SDK location not found` | SDK 没装好 | workflow 已显式装 `platform-tools` + `platforms;android-34` + `build-tools;34.0.0` |
+
+失败时 Actions 会额外产出 `build-failure-log` 制品，里面是完整 Gradle 输出，可直接下载。
+
+> **重点**：zip 解压后请连隐藏文件一起覆盖，别只拖可见文件到仓库里。执行 `git ls-files | grep -E 'gradlew|debug.keystore|build.yml'` 确认这三个都在仓库里。
+
 ## 三、安装 + 授权（三选一）
 
 ```bash
