@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 应用图标 adaptive 背景 -->
+    <color name="ic_launcher_background">#FF532D90</color>
+
+    <color name="primary">#FF6750A4</color>
+    <color name="on_primary">#FFFFFFFF</color>
+    <color name="primary_container">#FFEADDFF</color>
+    <color name="on_primary_container">#FF21005D</color>
+    <color name="secondary_container">#FFE8DEF8</color>
+    <color name="on_secondary_container">#FF1D192B</color>
+
+    <color name="surface">#FFFFFBFE</color>
+    <color name="surface_variant">#FFF4EFF4</color>
+    <color name="on_surface">#FF1C1B1F</color>
+    <color name="on_surface_variant">#FF49454F</color>
+    <color name="outline">#FF79747E</color>
+    <color name="outline_variant">#FFE7E0EC</color>
+
+    <color name="ok_bg">#FFD7F3DD</color>
+    <color name="ok_fg">#FF14632B</color>
+    <color name="warn_bg">#FFFFE1E1</color>
+    <color name="warn_fg">#FF8C1D18</color>
+    <color name="neutral_bg">#FFE7E0EC</color>
+
+    <color name="ripple">#3349404F</color>
+</resources>

@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+.idea/
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+*.log
+
+# 仓库内保留 app/debug.keystore：让 CI 每次构建签名一致，便于覆盖安装
+# 这是公开调试密钥，切勿用于正式发布签名
