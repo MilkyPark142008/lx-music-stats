@@ -2,7 +2,7 @@
 
 <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" alt="LXstats 图标" />
 
-**应用名：LXstats　包名：`com.lxstats`**
+**应用名：LXstats　包名：`com.lxstats`　维护者：[MilkyPark142008](https://github.com/MilkyPark142008)**
 
 原 `lyswhut/lx-music-mobile` **不改动、不重编译**。本 App 单独安装，记录听歌时长、歌名/歌手、播放次数。
 
@@ -38,7 +38,7 @@ git init
 git add .
 git commit -m "init: LXstats"
 git branch -M main
-git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+git remote add origin https://github.com/MilkyPark142008/lxstats-mobile.git
 git push -u origin main
 ```
 
@@ -50,8 +50,8 @@ git push -u origin main
 不要 `git init` 后直接推，会被告知 non-fast-forward。改成先 clone，再把工程内容（含隐藏文件）覆盖进去：
 
 ```bash
-git clone https://github.com/<你的用户名>/<仓库名>.git
-cd <仓库名>
+git clone https://github.com/MilkyPark142008/lxstats-mobile.git
+cd lxstats-mobile
 unzip /路径/到/lx-music-stats.zip
 cp -a lx-music-stats/. .          # 末尾的 /. 会连 .github / .gitignore 一起复制
 rm -rf lx-music-stats             # 删掉解压出来的子目录
@@ -228,5 +228,5 @@ adb install app/build/outputs/apk/debug/app-debug.apk
 
 ## 八、许可与说明
 
-见 `LICENSE`（MIT 模板，推送前把 `Your Name` 换成你的名字）。
+见 `LICENSE`（MIT，署名 MilkyPark142008）。
 本工程不包含 LX Music 项目的任何代码、资源或音源脚本，仅通过 Android 标准媒体会话接口读取播放状态；LX Music 本身的协议请见其原仓库。

@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 Your Name
+Copyright (c) 2026 MilkyPark142008
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -21,5 +21,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 说明：本工程不包含 LX Music 项目的任何代码、资源或音源脚本，仅通过 Android
-标准媒体会话接口读取播放状态。推送前请把 "Your Name" 改成你的名字，或替换为
-你偏好的许可证。
+标准媒体会话接口读取播放状态。
