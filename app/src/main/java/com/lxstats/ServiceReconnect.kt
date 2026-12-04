@@ -1,0 +1,51 @@
+package com.lxstats
+
+import android.content.Context
+import android.os.SystemClock
+
+/** 用户主动恢复：不切换权限，不重启无障碍，不依赖 Shizuku 在线。 */
+object ServiceReconnect {
+    data class Outcome(val ok: Boolean, val log: String)
+
+    fun isAlive(c: Context): Boolean = try {
+        StatsDb(c.applicationContext).use { KeepAlive.ready(it.readLive()) }
+    } catch (e: Exception) { false }
+
+    fun force(c: Context, progress: (String) -> Unit): Outcome {
+        val app = c.applicationContext
+        val log = StringBuilder()
+        fun p(text: String) { log.append(text).append('\n'); progress(log.toString()) }
+        p("① 通知使用权：" + if (SecureToggle.isListenerEnabled(app)) "已授权" else "未授权")
+        if (!SecureToggle.isListenerEnabled(app)) {
+            p("请先在系统「通知使用权」中开启 LXstats；恢复不会自动补回被关闭的权限。")
+            return Outcome(false, log.toString())
+        }
+        val before = StatsDb(app).use { it.readLive()?.tickAt ?: 0L }
+        val requestedAt = SystemClock.elapsedRealtime()
+        val sameBootBefore = before.takeIf { it <= requestedAt } ?: 0L
+        p("② 启动前台计时服务：" + if (RecorderService.ensureStarted(app))
+            "启动请求已接受（不代表已经运行）" else "被系统拒绝，请返回应用后重试")
+        p("③ 请求系统重新绑定监听器：" + if (SecureToggle.rebindListener(app)) "已请求" else "请求失败")
+        KeepAlive.schedule(app)
+        p("④ 等待新心跳，最长 8 秒…")
+        var ok = false
+        repeat(16) {
+            if (ok) return@repeat
+            try { Thread.sleep(500L) } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return Outcome(false, log.append("恢复已取消\n").toString())
+            }
+            val live = StatsDb(app).use { it.readLive() }
+            ok = KeepAlive.ready(live) && live != null &&
+                live.tickAt > sameBootBefore && live.tickAt >= requestedAt
+        }
+        p(if (ok) "✅ 已确认新心跳，媒体访问可用。" else "⚠️ 没有确认恢复成功。")
+        if (!ok) {
+            val live = StatsDb(app).use { it.readLive() }
+            if (live?.debug?.isNotBlank() == true) p("最近诊断：${live.debug}")
+            p("请检查通知使用权、允许受限制的设置和电池策略；必要时手动关闭再开启通知使用权。")
+            p("强制停止、系统冻结和厂商省电策略无法保证自动恢复，停止期间不会补记。")
+        }
+        return Outcome(ok, log.toString())
+    }
+}

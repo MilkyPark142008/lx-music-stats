@@ -1,29 +1,34 @@
 @echo off
-REM 一次性授权。先按 README 完成无线调试配对与连接，再执行本脚本。
+REM One-time explicit grant. Never overwrite global listener/accessibility lists.
 setlocal
 set "PKG=com.lxstats"
-set "SVC=%PKG%/.StatsListenerService"
-
-echo [1/5] 当前已授权的监听器
-adb shell settings get secure enabled_notification_listeners
-
-echo [2/5] 授予通知监听权限
-adb shell cmd notification allow_listener %SVC%
+where adb >nul 2>nul
 if errorlevel 1 (
-  echo    cmd 不可用，请改用 grant.sh 的拼接方式授权
+  echo adb not found.
+  exit /b 1
 )
+adb get-state >nul 2>nul
+if errorlevel 1 (
+  echo Connect and authorize one device first. Set ANDROID_SERIAL for multiple devices.
+  exit /b 1
+)
+echo [1/4] Grant WRITE_SECURE_SETTINGS
+adb shell pm grant %PKG% android.permission.WRITE_SECURE_SETTINGS
+if errorlevel 1 (
+  echo Grant rejected. Check debugging security options or enable notification access manually.
+  exit /b 1
+)
+set "SDK=0"
+for /f "delims=" %%S in ('adb shell getprop ro.build.version.sdk') do set "SDK=%%S"
+echo [2/4] Optional version-specific permissions
+if %SDK% GEQ 33 adb shell pm grant %PKG% android.permission.POST_NOTIFICATIONS
+if %SDK% LEQ 28 adb shell pm grant %PKG% android.permission.WRITE_EXTERNAL_STORAGE
 
-echo [3/5] 通知权限（Android 13+）
-adb shell pm grant %PKG% android.permission.POST_NOTIFICATIONS
-adb shell pm grant %PKG% android.permission.WRITE_EXTERNAL_STORAGE 2>nul
-
-echo [4/5] 加入电池优化白名单
+echo [3/4] Battery whitelist
 adb shell dumpsys deviceidle whitelist +%PKG%
-
-echo [5/5] 启动 App 并校验
+echo [4/4] Open application
 adb shell am start -n %PKG%/.MainActivity
-adb shell settings get secure enabled_notification_listeners
-
-echo.
-echo 完成。放一首 LX Music 后打开 App 点「刷新」查看自检信息。
+echo Open Settings in LXstats and explicitly tap local registration to register services.
+echo Permissions do not prove connection. Verify a new heartbeat or playback status.
+echo You may instead enable notification access manually without the optional guard.
 endlocal

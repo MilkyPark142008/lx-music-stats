@@ -8,7 +8,13 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# 嵌套的旧工程副本不参与构建或提交；工作区根目录为唯一工程。
+/lx-music-stats/
 *.log
 
 # 仓库内保留 app/debug.keystore：让 CI 每次构建签名一致，便于覆盖安装
 # 这是公开调试密钥，切勿用于正式发布签名
+
+# 文件编辑工具自动生成的备份，不应上传。
+/.backup/

@@ -10,7 +10,7 @@ import android.os.Build
  * 按手机品牌 / ROM 自动识别「自启动 · 关联启动 · 后台运行」设置页。
  *
  * 这些页面都是厂商私有 Activity，名字随 ROM 版本变化，且部分新系统（MagicOS 8、
- * HarmonyOS NEXT）会要求签名级权限导致第三方跳不进去。
+ * 新版厂商系统）会要求签名级权限导致第三方跳不进去。
  * 因此策略是：按已装系统包 + Build 品牌识别 → 生成多个候选 → 逐个尝试启动 → 全部失败回退应用详情。
  */
 object AutoStartRouter {
@@ -42,7 +42,7 @@ object AutoStartRouter {
     }
 
     private fun brandText(): String =
-        "${Build.BRAND}/${Build.MANUFACTURER}/${Build.MODEL}".lowercase()
+        "${Build.BRAND}/${Build.MANUFACTURER}/${Build.MODEL}".lowercase(java.util.Locale.ROOT)
 
     private fun has(brand: String, vararg keys: String): Boolean =
         keys.any { brand.contains(it) }
@@ -111,7 +111,7 @@ object AutoStartRouter {
                 "华为（EMUI / HarmonyOS）", "应用启动管理",
                 "手机管家 → 应用启动管理 → 找到「LXstats」→ 关闭「自动管理」，手动勾选：\n" +
                     "允许自启动 / 允许关联启动 / 允许后台活动。\n" +
-                    "HarmonyOS 4 / NEXT 可能拦截第三方跳转，打不开就点「换下一个入口」。",
+                    "兼容 Android 应用的 HarmonyOS 版本 可能拦截第三方跳转，打不开就点「换下一个入口」。",
                 listOfNotNull(
                     c("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
                     c("com.huawei.systemmanager", "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity"),
@@ -234,11 +234,10 @@ object AutoStartRouter {
             return RomInfo(miscBrand, "自启动 / 后台管理", miscSteps, misc, detection)
         }
 
-        // 原生 Android / Pixel / 未识别：没有厂商自启动开关，只需电池白名单
         return RomInfo(
-            "原生 Android / 未识别机型", "无需单独设置",
-            "该系统没有厂商「自启动」开关。只要上面「忽略电池优化」是「已加入白名单」即可。\n" +
-                "如果你的 ROM 实际有自启动管理但这里识别错了，点「换下一个入口」或打开应用详情。",
+            "原生 Android / 未识别机型", "电池与应用设置",
+            "未找到可确认的厂商自启动入口，不代表已允许后台运行。\n" +
+                "请在应用详情和电池设置确认后台策略；未知 ROM 可能仍有自启动开关。",
             emptyList(), detection, noNeed = true
         )
     }

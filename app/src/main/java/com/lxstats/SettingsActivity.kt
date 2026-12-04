@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,6 +22,13 @@ class SettingsActivity : Activity() {
     private lateinit var container: LinearLayout
     private lateinit var tvAuth: TextView
     private var autoStartIndex = 0
+    private var authorizing = false
+
+    // 「服务守护 / 立即重连」卡片的即时反馈状态。
+    // 旧版点了没反应，就是因为没有任何可见反馈、且 pulse 被 stale 短路直接跳过。
+    private var reconnecting = false
+    private var reconnectLog = ""
+    private var reconnectLogView: TextView? = null
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun color(id: Int): Int = resources.getColor(id, theme)
@@ -34,27 +42,32 @@ class SettingsActivity : Activity() {
         findViewById<Button>(R.id.btn_back).setOnClickListener { finish() }
         findViewById<Button>(R.id.btn_shizuku).setOnClickListener { doShizukuGrant() }
 
+        refreshAuthSummary()
         renderPermissionRows()
+    }
+
+    /** 已完成高级授权就不再提示「Shizuku 未运行」—— 这才是旧版每次都要重授权的源头 */
+    private fun refreshAuthSummary() {
+        if (authorizing) return
+        tvAuth.text = if (ShizukuAuth.permanentGranted(this)) {
+            "已持有写入安全设置权限，无需保持 Shizuku 在线。\n" +
+                "点击「本机补全」才会主动登记服务；后台恢复不会补回被你关闭的授权。\n" +
+                "权限有效不等于服务在线，请查看下方诊断。"
+        } else {
+            "先开启通知使用权即可记录。可选：用 Shizuku / ADB 授予写入安全设置权限。\n" +
+                "一键授权还会登记监听器与可选无障碍守护，并尝试通知权限和电池白名单。"
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        refreshAuthSummary()
         renderPermissionRows()
     }
 
     // ---------- 权限状态检测 ----------
 
-    private fun listenerGranted(): Boolean {
-        val raw = try {
-            Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        } catch (e: Throwable) {
-            null
-        } ?: return false
-        return raw.split(":").any { item ->
-            val slash = item.indexOf('/')
-            slash > 0 && item.substring(0, slash).trim() == packageName
-        }
-    }
+    private fun listenerGranted(): Boolean = SecureToggle.isListenerEnabled(this)
 
     private fun notificationGranted(): Boolean =
         if (Build.VERSION.SDK_INT >= 33)
@@ -66,6 +79,49 @@ class SettingsActivity : Activity() {
         pm.isIgnoringBatteryOptimizations(packageName)
     } catch (e: Throwable) {
         false
+    }
+
+    /** 计时服务在 :stats 进程，状态从 live 表读，不能靠静态变量 */
+    private fun serviceAlive(): Boolean = ServiceReconnect.isAlive(this)
+
+    private fun reconnectNow() {
+        if (reconnecting || authorizing) return
+        reconnecting = true
+        reconnectLog = "正在重连…\n"
+        renderPermissionRows()   // 按钮立刻变「正在重连…」并禁用，日志区出现
+
+        Thread {
+            val outcome = try {
+                ServiceReconnect.force(this@SettingsActivity) { text ->
+                    runOnUiThread {
+                        reconnectLog = text
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        reconnectLogView?.apply {
+                            this.text = text
+                            visibility = View.VISIBLE
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                ServiceReconnect.Outcome(false, "执行异常：${e.javaClass.simpleName}: ${e.message}\n")
+            }
+
+            // 再给系统一点时间，最后复查一次
+            try { Thread.sleep(2000) } catch (e: Throwable) { }
+            val alive = outcome.ok && ServiceReconnect.isAlive(this@SettingsActivity)
+            runOnUiThread {
+                reconnecting = false
+                reconnectLog = outcome.log +
+                    "\n最终状态：" + (if (alive) "✅ 服务已在线" else "⚠️ 服务仍未恢复") + "\n"
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                renderPermissionRows()
+                Toast.makeText(
+                    this,
+                    if (alive) "重连完成：服务已恢复" else "重连未成功，请看卡片里的逐步结果",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
     }
 
     // ---------- 一键跳转 ----------
@@ -94,7 +150,7 @@ class SettingsActivity : Activity() {
             return Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                 .putExtra(
                     Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                    ComponentName(this, StatsListenerService::class.java)
+                    ComponentName(this, StatsListenerService::class.java).flattenToString()
                 )
         }
         return Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
@@ -115,10 +171,10 @@ class SettingsActivity : Activity() {
         val list = AutoStartRouter.usableIntents(this)
         if (list.isEmpty()) {
             open(batteryIntent())
-            Toast.makeText(this, "该系统没有厂商自启动页，已打开电池设置", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "未找到可用厂商入口，请在电池/应用详情中手动确认", Toast.LENGTH_SHORT).show()
             return
         }
-        for (i in from until list.size) {
+        for (i in from.coerceAtLeast(0).rem(list.size) until list.size) {
             try {
                 startActivity(list[i])
                 autoStartIndex = i + 1
@@ -148,7 +204,9 @@ class SettingsActivity : Activity() {
         val buttonText: String = "前往系统设置  →",
         val onOpen: () -> Unit,
         val secondaryText: String? = null,
-        val onSecondary: (() -> Unit)? = null
+        val onSecondary: (() -> Unit)? = null,
+        val enabled: Boolean = true,
+        val isReconnectRow: Boolean = false
     )
 
     private fun rows(): List<Row> {
@@ -158,9 +216,9 @@ class SettingsActivity : Activity() {
             Row(
                 "自启动 / 后台运行",
                 "${info.brand}\n${info.steps}",
-                true,
-                "无需单独设置",
-                true,
+                null,
+                "需手动确认",
+                false,
                 "前往电池设置  →",
                 { open(batteryIntent()) },
                 "打开应用详情",
@@ -174,9 +232,9 @@ class SettingsActivity : Activity() {
                     append("入口名：").append(info.page).append("\n\n")
                     append(info.steps)
                 },
-                true,
-                "已适配 · ${info.brand.substringBefore("（").substringBefore(" / ").trim()}",
-                true,
+                null,
+                "已识别 · 需确认",
+                false,
                 "前往${info.page}  →",
                 { openAutoStart(0) },
                 "打不开？换下一个入口",
@@ -185,6 +243,28 @@ class SettingsActivity : Activity() {
         }
 
         return listOf(
+            Row(
+                "高级授权（写入安全设置）",
+                "可选高级权限，仅在你主动点击授权/补全时登记服务。\n" +
+                    "后台使用标准重绑接口，不反复切换安全设置。\n" +
+                    "通常保留到卸载或手动撤销，但不保证后台永不被杀。",
+                ShizukuAuth.permanentGranted(this),
+                null, false,
+                if (ShizukuAuth.permanentGranted(this)) "主动登记 / 本机补全  →" else "用 Shizuku 授权一次  →",
+                { doShizukuGrant() }
+            ),
+            Row(
+                "无障碍守护（后台锚点）",
+                "可选恢复入口，不读屏、不点击，只检查心跳。\n" +
+                    "不保证所有 ROM 自动重连，也不能绕过强制停止。\n" +
+                    "是否开启由系统设置决定；你关闭后后台不会自动补回。",
+                SecureToggle.isAccessibilityEnabled(this),
+                null, false,
+                "前往无障碍设置  →",
+                {
+                    open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            ),
             Row(
                 "通知使用权", "最关键。不开就完全读不到 LX Music 的播放状态。",
                 listenerGranted(), null, false, "前往系统设置  →",
@@ -196,16 +276,50 @@ class SettingsActivity : Activity() {
                 }
             ),
             Row(
-                "通知权限", "Android 13+ 需要，用于前台服务常驻通知。",
+                "通知权限", "允许显示常驻通知；拒绝不等于前台服务不能运行，但会隐藏通知栏入口。",
                 notificationGranted(), null, false, "前往系统设置  →",
                 { open(notificationIntent()) }
             ),
             Row(
-                "忽略电池优化", "防止锁屏 / 后台时被系统冻结导致漏记。",
+                "忽略电池优化", "减少锁屏冻结导致的漏记；不能保证厂商 ROM 不终止服务。",
                 batteryIgnored(), null, false, "前往系统设置  →",
                 { open(batteryIntent()) }
             ),
             autoStartRow,
+            Row(
+                "后台锁定 / 内存清理白名单",
+                buildString {
+                    append("自启动只管「开机后能不能自己起来」；划掉最近任务卡片后是否继续计时，\n")
+                    append("还要把 LXstats 加进后台锁定 / 内存清理白名单。\n\n")
+                    append("已识别：").append(info.brand).append('\n')
+                    if (info.noNeed) {
+                        append("原生系统一般不需要；若仍被杀，请在最近任务里长按本 App 卡片选「锁定」。")
+                    } else {
+                        append("点下面按钮进 ").append(info.page).append("，找到 LXstats，\n")
+                        append("开启「允许后台高耗电 / 后台锁定」，并允许关联启动与后台活动。")
+                    }
+                },
+                null,
+                "需确认",
+                false,
+                if (info.noNeed) "前往电池设置  →" else "前往${info.page}  →",
+                { if (info.noNeed) open(batteryIntent()) else openAutoStart(0) },
+                "打不开？换下一个入口",
+                { openAutoStart(autoStartIndex) }
+            ),
+            Row(
+                "服务守护 / 立即重连",
+                "独立前台计时服务；点击后请求启动/重绑，并等待新心跳验证，不切换权限。系统冻结或强制停止期间会漏记。",
+                if (reconnecting) null else ServiceReconnect.isAlive(this),
+                if (reconnecting) "处理中" else null,
+                false,
+                if (reconnecting) "正在重连…" else "立即重新连接  →",
+                { reconnectNow() },
+                null,
+                null,
+                !reconnecting,
+                true
+            ),
             Row(
                 "应用详情", "权限、通知、存储、强制停止都在这里。计数异常时可强制停止后重开。",
                 null, null, false, "前往系统设置  →",
@@ -216,6 +330,7 @@ class SettingsActivity : Activity() {
 
     private fun renderPermissionRows() {
         container.removeAllViews()
+        reconnectLogView = null
         rows().forEach { row ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -276,10 +391,11 @@ class SettingsActivity : Activity() {
                 setPadding(0, dp(6), 0, dp(12))
             })
 
-            card.addView(Button(this).apply {
+            val btn = Button(this).apply {
                 text = row.buttonText
                 textSize = 14f
                 isAllCaps = false
+                isEnabled = row.enabled
                 setTextColor(color(R.color.on_secondary_container))
                 background = resources.getDrawable(R.drawable.btn_tonal, theme)
                 layoutParams = LinearLayout.LayoutParams(
@@ -287,7 +403,22 @@ class SettingsActivity : Activity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
                 setOnClickListener { row.onOpen() }
-            })
+            }
+            card.addView(btn)
+
+            // 诊断日志只在点过「立即重新连接」之后出现，平时界面保持干净
+            if (row.isReconnectRow) {
+                val logView = TextView(this).apply {
+                    text = reconnectLog
+                    textSize = 11f
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    setTextColor(color(R.color.on_surface_variant))
+                    setPadding(0, dp(10), 0, 0)
+                    visibility = if (reconnectLog.isBlank()) View.GONE else View.VISIBLE
+                }
+                reconnectLogView = logView
+                card.addView(logView)
+            }
 
             if (row.secondaryText != null && row.onSecondary != null) {
                 card.addView(Button(this).apply {
@@ -312,6 +443,27 @@ class SettingsActivity : Activity() {
     // ---------- Shizuku 一键授权 ----------
 
     private fun doShizukuGrant() {
+        // 关键：已经永久授权就完全绕开 Shizuku，用 App 自己的权限自愈。
+        // 这样 Shizuku 服务停掉 / 手机重启后，用户点按钮也不会再被要求重新授权。
+        if (authorizing || reconnecting) return
+        if (ShizukuAuth.permanentGranted(this)) {
+            authorizing = true
+            tvAuth.text = "正在本机登记服务…"
+            val app = applicationContext
+            Thread {
+                val registered = SecureToggle.ensureAll(app)
+                val requested = SecureToggle.rebindListener(app)
+                runOnUiThread {
+                    authorizing = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    tvAuth.text = "本机登记：" + (if (registered) "已完成" else "未完全生效，请手动确认") +
+                        "\n重绑：" + (if (requested) "已请求，尚需心跳验证" else "未请求，请确认通知使用权")
+                    RecorderService.ensureStarted(this)
+                    renderPermissionRows()
+                }
+            }.start()
+            return
+        }
         if (!ShizukuAuth.isRunning()) {
             tvAuth.text =
                 "Shizuku 未运行。\n\n请先安装 Shizuku → Android 11+ 用「通过无线调试启动」在手机上完成（无需电脑）→ 回到这里再点一次。"
@@ -319,8 +471,11 @@ class SettingsActivity : Activity() {
         }
         if (!ShizukuAuth.hasPermission()) {
             tvAuth.text = "正在向 Shizuku 申请授权，请在弹窗里点「允许」…"
+            authorizing = true
             ShizukuAuth.requestPermission { ok ->
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    authorizing = false
                     if (ok) runGrant()
                     else tvAuth.text = "Shizuku 授权被拒绝。请打开 Shizuku → 已授权应用，允许本 App 后重试。"
                 }
@@ -331,6 +486,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun runGrant() {
+        authorizing = true
         tvAuth.text = "正在写入权限…"
         Thread {
             val result = try {
@@ -339,7 +495,10 @@ class SettingsActivity : Activity() {
                 "执行失败：${e.javaClass.simpleName}: ${e.message}"
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                authorizing = false
                 tvAuth.text = result
+                RecorderService.ensureStarted(this)
                 renderPermissionRows()
             }
         }.start()

@@ -1,0 +1,318 @@
+package com.lxstats
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** 真正的 started + sticky 前台服务。界面、监听器重绑与计时生命周期解耦。 */
+class RecorderService : Service() {
+    private lateinit var thread: HandlerThread
+    private lateinit var worker: Handler
+    private lateinit var db: StatsDb
+    private lateinit var store: RecordingStore
+    private lateinit var sessions: MediaSessionManager
+    private lateinit var wakeLock: PowerManager.WakeLock
+    private var controller: MediaController? = null
+    private var subscribed = false
+    private var session: RecordingRow? = null
+    private var restorePending = true
+    private var key: String? = null
+    private var title = ""
+    private var artist = ""
+    private var date = ""
+    private var startedAt = ""
+    private var lastTick = 0L
+    private var lastPosition = -1L
+    private var lastState: Int? = null
+    private var lastSpeed = 1f
+    private var wakeRenewedAt = 0L
+    private var missingSince = 0L
+    private var stopReason = "计时服务已停止；请检查通知使用权或等待系统恢复"
+    private var foregroundError = ""
+    @Volatile private var stopping = false
+
+    companion object {
+        fun ensureStarted(context: Context): Boolean {
+            if (!SecureToggle.isListenerEnabled(context)) return false
+            return try {
+                context.startForegroundService(Intent(context, RecorderService::class.java))
+                true
+            } catch (e: Exception) {
+                Log.w("LXstats", "计时服务启动被系统拒绝", e)
+                false
+            }
+        }
+    }
+
+    private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { safeTick() }
+    private val callback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) = safeTick()
+        override fun onMetadataChanged(metadata: MediaMetadata?) = safeTick()
+        override fun onSessionDestroyed() {
+            detachController()
+            safeTick()
+        }
+    }
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            safeTick()
+            worker.postDelayed(this, StatsConfig.TICK_MS)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        startNotification() // 必须在系统规定的时间内提升为前台服务，不能等数据库/媒体查询。
+        thread = HandlerThread("lxstats-recorder").apply { start() }
+        worker = Handler(thread.looper)
+        db = StatsDb(this)
+        store = RecordingStore(this)
+        sessions = getSystemService(MediaSessionManager::class.java)
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:recording")
+            .apply { setReferenceCounted(false) }
+        worker.post {
+            try { session = store.restore() } catch (e: Exception) { Log.w("LXstats", "恢复会话失败", e) }
+            if (foregroundError.isBlank()) worker.post(ticker)
+            else publish(false, "SERVICE_STOPPED", 0L, -1L, 0f, foregroundError)
+        }
+        KeepAlive.schedule(this)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (foregroundError.isNotBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        worker.post { safeTick() }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        KeepAlive.wakeSoon(this)
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        stopping = true
+        worker.post {
+            worker.removeCallbacksAndMessages(null)
+            detachController()
+            if (subscribed) try { sessions.removeOnActiveSessionsChangedListener(sessionsChanged) } catch (_: Exception) { }
+            releaseWakeLock()
+            // 明细每拍已提交；不清除 active_recording，系统重启服务可接续，不重复计次。
+            try { db.writeLive(LiveRow(SystemClock.elapsedRealtime(), false, "SERVICE_STOPPED", title, artist,
+                session?.ms ?: 0L, StatsConfig.TARGET_PACKAGE, 0L, lastPosition, 1f,
+                if (foregroundError.isNotBlank()) foregroundError else stopReason)) } catch (_: Exception) { }
+            store.close()
+            db.close()
+            thread.quitSafely()
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        // 权限撤销/前台提升失败时不登记反复唤醒；系统正常回收交给 sticky/周期守护。
+        super.onDestroy()
+    }
+
+    private fun startNotification() {
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(
+                StatsConfig.CHANNEL_ID, "LXstats 后台计时", NotificationManager.IMPORTANCE_LOW
+            ))
+            val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val notification = Notification.Builder(this, StatsConfig.CHANNEL_ID)
+                .setContentTitle("LXstats 自动记录中")
+                .setContentText("后台监听 LX Music，无需打开界面开始记录")
+                .setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(pending)
+                .setOngoing(true).setOnlyAlertOnce(true).build()
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(StatsConfig.FG_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(StatsConfig.FG_NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            foregroundError = "前台通知启动失败：${e.javaClass.simpleName}，后台可靠性受影响"
+            Log.e("LXstats", foregroundError, e)
+            // 没有成功提升前台的 started service 必须停止，避免五秒后系统强制崩溃。
+            stopSelf()
+        }
+    }
+
+    private fun detachController() {
+        try { controller?.unregisterCallback(callback) } catch (_: Exception) { }
+        controller = null
+    }
+
+    private fun safeTick() {
+        if (stopping || foregroundError.isNotBlank()) return
+        try { tick() } catch (e: Exception) {
+            try { releaseWakeLock() } catch (_: Exception) { }
+            lastTick = 0L
+            lastState = null
+            try { publish(false, "ERROR", 0L, -1L, 1f, "计时异常：${e.javaClass.simpleName}: ${e.message}") } catch (_: Exception) { }
+            Log.e("LXstats", "计时失败，将自动重试", e)
+        }
+    }
+
+    private fun tick() {
+        if (!SecureToggle.isListenerEnabled(this)) {
+            releaseWakeLock()
+            stopReason = "通知使用权已关闭，计时已停止"
+            publish(false, "SERVICE_STOPPED", 0L, -1L, 1f, stopReason)
+            KeepAlive.cancel(this)
+            stopSelf()
+            return
+        }
+        val component = ComponentName(this, StatsListenerService::class.java)
+        val active = try {
+            if (!subscribed) {
+                sessions.addOnActiveSessionsChangedListener(sessionsChanged, component, worker)
+                subscribed = true
+            }
+            sessions.getActiveSessions(component)
+        } catch (e: SecurityException) {
+            if (subscribed) try { sessions.removeOnActiveSessionsChangedListener(sessionsChanged) } catch (_: Exception) { }
+            subscribed = false
+            detachController()
+            releaseWakeLock()
+            lastState = null
+            lastTick = 0L
+            publish(false, "NONE", 0L, -1L, 1f, "通知使用权未生效，等待系统重绑；请在设置页授权一次")
+            return
+        }
+        val candidates = active.filter { it.packageName == StatsConfig.TARGET_PACKAGE || it.packageName.startsWith("cn.toside.music.") }
+        val target = candidates.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: candidates.firstOrNull { it.sessionToken == controller?.sessionToken } ?: candidates.firstOrNull()
+        if (target?.sessionToken != controller?.sessionToken) {
+            detachController()
+            controller = target
+            target?.registerCallback(callback, worker)
+            // 会话 token 变化时不把不可验证的间隔补记；同曲累计仍保留。
+            lastTick = 0L
+            lastState = null
+        }
+        val now = SystemClock.elapsedRealtime()
+        val dt = if (lastTick > 0L) now - lastTick else 0L
+        lastTick = now
+        if (target == null) {
+            releaseWakeLock()
+            lastState = null
+            if (missingSince == 0L) missingSince = now
+            if (now - missingSince >= 30_000L && key != null) endSession()
+            publish(true, "NONE", 0L, -1L, 1f, "等待 LX Music 播放，后台监听已就绪")
+            return
+        }
+        missingSince = 0L
+        val metadata = target.metadata
+        val state = target.playbackState
+        val newTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() } ?: "（未知歌曲）"
+        val newArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST) ?: ""
+        val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val speed = state?.playbackSpeed ?: 0f
+        val playing = state?.state == PlaybackState.STATE_PLAYING && speed.isFinite() && speed > 0f
+        val position = PlaybackTiming.position(state?.position ?: -1L,
+            state?.lastPositionUpdateTime ?: 0L, now, playing, speed, duration)
+        val newKey = "$newTitle\u0000$newArtist"
+        if (restorePending) {
+            restorePending = false
+            val previous = session
+            // 只接续短时间内且进度没有明显回退的同曲；停机期间一律不补时长。
+            if (previous != null && previous.key == newKey &&
+                System.currentTimeMillis() - previous.lastSeenAt in 0L..120_000L &&
+                (state?.lastPositionUpdateTime ?: 0L) <= now &&
+                previous.startedAt.isNotBlank() &&
+                (position < 0L || previous.lastPosition < 0L || position >= previous.lastPosition - 1500L)) {
+                key = previous.key
+                date = previous.date
+                startedAt = previous.startedAt
+            } else {
+                store.clear()
+                session = null
+            }
+        }
+        val changed = key != newKey
+        val decision = PlaybackTiming.interval(dt, lastPosition, position, speed, duration,
+            lastState == PlaybackState.STATE_PLAYING, lastState == PlaybackState.STATE_STOPPED,
+            playing, changed || speed != lastSpeed)
+        if (changed || decision.restarted) {
+            endSession()
+            key = newKey
+            date = db.today()
+            startedAt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date())
+        }
+        title = newTitle
+        artist = newArtist
+        val wallNow = System.currentTimeMillis()
+        if (decision.elapsedMs > 0L) {
+            session = store.append(session, newKey, title, artist, date, startedAt,
+                decision.elapsedMs, position, wallNow)
+        } else session?.let {
+            store.checkpoint(it, position, wallNow)
+            session = it.copy(lastPosition = position, lastSeenAt = wallNow)
+        }
+        lastPosition = position
+        lastSpeed = speed
+        lastState = if (playing) PlaybackState.STATE_PLAYING else if (state?.state == PlaybackState.STATE_PLAYING) PlaybackState.STATE_PAUSED else state?.state
+        if (playing && (duration <= 0L || position < 0L || position < duration)) {
+            // 仅播放时持有有超时的局部唤醒锁，锁屏时 CPU 不休眠；暂停后立即释放。
+            // 若进程冻结未续租，锁会在 60 秒后自行释放，避免无限耗电。
+            if (!wakeLock.isHeld || now - wakeRenewedAt >= 30_000L) {
+                if (wakeLock.isHeld) wakeLock.release()
+                wakeLock.acquire(60_000L)
+                wakeRenewedAt = now
+            }
+        } else releaseWakeLock()
+        val stateName = when (state?.state) {
+            PlaybackState.STATE_PLAYING -> if (playing) "PLAYING" else "PAUSED"
+            PlaybackState.STATE_PAUSED -> "PAUSED"
+            PlaybackState.STATE_BUFFERING -> "BUFFERING"
+            PlaybackState.STATE_STOPPED -> "STOPPED"
+            else -> "NONE"
+        }
+        publish(true, stateName, duration, position, speed,
+            "后台计时引擎运行中\n包名：${target.packageName}\n歌名：$title\n歌手：$artist\n" +
+                "状态：$stateName  进度：$position ms  倍速：$speed\n本首已记：${session?.ms ?: 0L} ms")
+    }
+
+    private fun endSession() {
+        store.clear()
+        session = null
+        key = null
+        title = ""
+        artist = ""
+    }
+
+    private fun releaseWakeLock() {
+        if (wakeLock.isHeld) wakeLock.release()
+        wakeRenewedAt = 0L
+    }
+
+    private fun publish(connected: Boolean, state: String, duration: Long, position: Long, speed: Float, debug: String) {
+        db.writeLive(LiveRow(SystemClock.elapsedRealtime(), connected, state, title, artist,
+            session?.ms ?: 0L, controller?.packageName ?: StatsConfig.TARGET_PACKAGE,
+            duration, position, speed, if (foregroundError.isBlank()) debug else "$foregroundError\n$debug"))
+    }
+}

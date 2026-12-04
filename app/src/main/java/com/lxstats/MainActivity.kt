@@ -30,13 +30,22 @@ class MainActivity : Activity() {
         db = StatsDb(this)
 
         findViewById<Button>(R.id.btn_refresh).setOnClickListener { render() }
-        findViewById<Button>(R.id.btn_export).setOnClickListener {
-            val result = db.exportCsv()
-            Toast.makeText(
-                this,
-                "已导出 ${result.files.size} 个 CSV 到\n${result.dir}",
-                Toast.LENGTH_LONG
-            ).show()
+        findViewById<Button>(R.id.btn_export).setOnClickListener { button ->
+            button.isEnabled = false
+            val app = applicationContext
+            Thread {
+                val message = try {
+                    val result = StatsDb(app).use { it.exportCsv() }
+                    "已导出 ${result.files.size} 个 CSV 到\n${result.dir}"
+                } catch (e: Exception) {
+                    "导出失败：${e.message ?: e.javaClass.simpleName}"
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    button.isEnabled = true
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            }.start()
         }
         findViewById<Button>(R.id.btn_settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -46,6 +55,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 每次进界面都检查服务心跳；停摆则请求系统重新绑定。
+        // 直接写 Settings.Secure 或 Shizuku 授权后，系统不保证立刻重绑通知监听服务。
+        if (SecureToggle.isListenerEnabled(this)) RecorderService.ensureStarted(this)
+        val app = applicationContext
+        Thread { KeepAlive.pulse(app) }.start()
         render()
         refreshing = true
         handler.removeCallbacks(refreshRunnable)
@@ -58,22 +72,30 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        db.close()
+        super.onDestroy()
+    }
+
     private fun render() {
-        val svc = StatsListenerService
+        // 计时服务在 :stats 进程，静态变量读不到；统一从 live 表取实时状态
+        val live = db.readLive()
+        val svcAlive = KeepAlive.ready(live)
 
         findViewById<TextView>(R.id.tv_today).text = fmt(db.todayMsByDate())
         findViewById<TextView>(R.id.tv_total).text = fmt(db.totalMs())
         findViewById<TextView>(R.id.tv_plays).text = db.totalPlays().toString()
 
-        val playing = svc.liveState == "PLAYING"
+        val playing = svcAlive && live?.state == "PLAYING"
         findViewById<TextView>(R.id.tv_live_badge).apply {
             text = if (playing) "● 正在播放" else "○ 未在播放"
             setBackgroundResource(if (playing) R.drawable.badge_ok else R.drawable.badge_neutral)
         }
         findViewById<TextView>(R.id.tv_live_title).text =
-            if (svc.liveTitle.isBlank()) "（等待 LX Music 播放）"
-            else "${svc.liveTitle}  ·  ${svc.liveArtist}"
-        findViewById<TextView>(R.id.tv_live_ms).text = fmt(svc.liveSessionMs)
+            if (live == null || live.title.isBlank()) "（等待 LX Music 播放）"
+            else "${live.title}  ·  ${live.artist}"
+        findViewById<TextView>(R.id.tv_live_ms).text = fmt(live?.sessionMs ?: 0L)
 
         findViewById<TextView>(R.id.tv_days).text = buildString {
             val days = db.dayRows()
@@ -90,8 +112,15 @@ class MainActivity : Activity() {
             }
         }.trimEnd()
 
-        findViewById<TextView>(R.id.tv_debug).text =
-            svc.debugSnapshot.ifBlank { "（暂无；播放一首歌后会自动出现）" }
+        findViewById<TextView>(R.id.tv_debug).text = when {
+            !svcAlive -> buildString {
+                append(if (KeepAlive.running(live)) "计时服务在运行，但媒体访问不可用。" else "计时服务未就绪。")
+                append("\n请到「设置与权限」确认通知使用权，或点「立即重新连接」。")
+                if (live?.debug?.isNotBlank() == true) append("\n最近诊断：").append(live.debug)
+            }
+            live == null || live.debug.isBlank() -> "（等待 LX Music 播放）"
+            else -> live.debug
+        }
     }
 
     private fun fmt(ms: Long): String {

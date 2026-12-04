@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LXstats</string>
+    <string name="guard_label">LXstats 后台守护</string>
+    <string name="guard_desc">仅用于让 LXstats 的听歌计时服务在系统回收后自动恢复，不读取屏幕内容、不会点击任何界面，也不收集任何界面信息。</string>
 </resources>

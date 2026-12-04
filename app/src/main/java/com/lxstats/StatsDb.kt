@@ -17,9 +17,27 @@ data class DayRow(val date: String, val ms: Long)
 data class TrackRow(val title: String, val artist: String, val ms: Long, val plays: Long, val lastDate: String)
 data class ExportResult(val dir: String, val files: List<String>)
 
-class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 1) {
+/**
+ * 服务进程（:stats）与界面进程（主进程）之间的实时状态桥。
+ * 服务每秒写一行，界面每秒读一行 —— 用数据库而不是静态变量，
+ * 这样把服务拆到独立进程后，划掉界面也不会影响计时，界面仍能显示实时数据。
+ */
+data class LiveRow(
+    val tickAt: Long, val connected: Boolean, val state: String,
+    val title: String, val artist: String, val sessionMs: Long,
+    val pkg: String, val durationMs: Long, val posMs: Long,
+    val speed: Float, val debug: String, val writtenAt: Long = System.currentTimeMillis()
+)
+
+class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 4) {
 
     private val appCtx = ctx.applicationContext
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // 多进程并发读写的标准做法：写不阻塞读
+        try { db.enableWriteAheadLogging() } catch (e: Throwable) { }
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS daily (date TEXT PRIMARY KEY, ms INTEGER NOT NULL DEFAULT 0)")
@@ -34,71 +52,73 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
                 "id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, started_at TEXT, " +
                 "title TEXT, artist TEXT, ms INTEGER)"
         )
+        createLiveTable(db)
+        createRecordingTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
-
-    fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
-
-    fun addDuration(date: String, key: String, title: String, artist: String, deltaMs: Long) {
-        if (deltaMs <= 0) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            var c = db.rawQuery("SELECT ms FROM daily WHERE date=?", arrayOf(date))
-            val hasDay = c.moveToFirst()
-            c.close()
-            if (hasDay) {
-                db.execSQL("UPDATE daily SET ms=ms+? WHERE date=?", arrayOf<Any>(deltaMs, date))
-            } else {
-                db.execSQL("INSERT INTO daily(date,ms) VALUES(?,?)", arrayOf<Any>(date, deltaMs))
-            }
-
-            c = db.rawQuery("SELECT ms FROM tracks WHERE key=?", arrayOf(key))
-            val hasTrack = c.moveToFirst()
-            c.close()
-            if (hasTrack) {
-                db.execSQL(
-                    "UPDATE tracks SET ms=ms+?, last_date=?, title=?, artist=? WHERE key=?",
-                    arrayOf<Any>(deltaMs, date, title, artist, key)
-                )
-            } else {
-                db.execSQL(
-                    "INSERT INTO tracks(key,title,artist,ms,plays,first_date,last_date) VALUES(?,?,?,?,0,?,?)",
-                    arrayOf<Any>(key, title, artist, deltaMs, date, date)
-                )
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+    private fun createRecordingTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS active_recording (" +
+            "id INTEGER PRIMARY KEY CHECK(id=1), event_id INTEGER NOT NULL, " +
+            "track_key TEXT NOT NULL, last_position INTEGER, last_seen_at INTEGER)")
     }
 
-    fun bumpPlayCount(date: String, key: String, title: String, artist: String) {
-        val db = writableDatabase
-        val c = db.rawQuery("SELECT plays FROM tracks WHERE key=?", arrayOf(key))
-        val exists = c.moveToFirst()
-        c.close()
-        if (exists) {
-            db.execSQL(
-                "UPDATE tracks SET plays=plays+1, last_date=?, title=?, artist=? WHERE key=?",
-                arrayOf<Any>(date, title, artist, key)
-            )
-        } else {
-            db.execSQL(
-                "INSERT INTO tracks(key,title,artist,ms,plays,first_date,last_date) VALUES(?,?,?,0,1,?,?)",
-                arrayOf<Any>(key, title, artist, date, date)
-            )
-        }
-    }
-
-    fun addEvent(date: String, startedAt: String, title: String, artist: String, ms: Long) {
-        if (ms <= 0) return
-        writableDatabase.execSQL(
-            "INSERT INTO events(date,started_at,title,artist,ms) VALUES(?,?,?,?,?)",
-            arrayOf<Any>(date, startedAt, title, artist, ms)
+    private fun createLiveTable(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS live (" +
+                "id INTEGER PRIMARY KEY CHECK (id=1), tick_at INTEGER, connected INTEGER, " +
+                "state TEXT, title TEXT, artist TEXT, session_ms INTEGER, pkg TEXT, " +
+                "duration_ms INTEGER, pos_ms INTEGER, speed REAL, debug TEXT, written_at INTEGER NOT NULL DEFAULT 0)"
         )
     }
+
+    /** 数据库升级只增表，保留所有已有统计。 */
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        createLiveTable(db)
+        createRecordingTable(db)
+        val hasWrittenAt = db.rawQuery("PRAGMA table_info(live)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) if (cursor.getString(1) == "written_at") found = true
+            found
+        }
+        if (!hasWrittenAt)
+            db.execSQL("ALTER TABLE live ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0")
+    }
+
+    fun writeLive(r: LiveRow) {
+        try {
+            writableDatabase.execSQL(
+                "INSERT OR REPLACE INTO live" +
+                    "(id,tick_at,connected,state,title,artist,session_ms,pkg,duration_ms,pos_ms,speed,debug,written_at)" +
+                    " VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?)",
+                arrayOf<Any>(
+                    r.tickAt, if (r.connected) 1 else 0, r.state, r.title, r.artist,
+                    r.sessionMs, r.pkg, r.durationMs, r.posMs, r.speed.toDouble(), r.debug, r.writtenAt
+                )
+            )
+        } catch (e: Exception) { android.util.Log.e("LXstats", "写入心跳失败", e) }
+    }
+
+    fun readLive(): LiveRow? {
+        return try {
+            val c = readableDatabase.rawQuery("SELECT * FROM live WHERE id=1", null)
+            val r = if (c.moveToFirst()) {
+                LiveRow(
+                    tickAt = c.getLong(1), connected = c.getInt(2) == 1,
+                    state = c.getString(3) ?: "", title = c.getString(4) ?: "",
+                    artist = c.getString(5) ?: "", sessionMs = c.getLong(6),
+                    pkg = c.getString(7) ?: "", durationMs = c.getLong(8),
+                    posMs = c.getLong(9), speed = c.getDouble(10).toFloat(),
+                    debug = c.getString(11) ?: "", writtenAt = c.getLong(12)
+                )
+            } else null
+            c.close()
+            r
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date())
 
     fun totalMs(): Long = queryLong("SELECT COALESCE(SUM(ms),0) FROM daily", null)
 
@@ -115,18 +135,20 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
         return v
     }
 
-    fun dayRows(): List<DayRow> {
+    fun dayRows(limit: Int? = 60): List<DayRow> {
         val out = ArrayList<DayRow>()
-        val c = readableDatabase.rawQuery("SELECT date,ms FROM daily ORDER BY date DESC LIMIT 60", null)
+        val c = readableDatabase.rawQuery("SELECT date,ms FROM daily ORDER BY date DESC" +
+            (limit?.let { " LIMIT ${it.coerceAtLeast(0)}" } ?: ""), null)
         while (c.moveToNext()) out.add(DayRow(c.getString(0), c.getLong(1)))
         c.close()
         return out
     }
 
-    fun trackRows(): List<TrackRow> {
+    fun trackRows(limit: Int? = 100): List<TrackRow> {
         val out = ArrayList<TrackRow>()
         val c = readableDatabase.rawQuery(
-            "SELECT title,artist,ms,plays,last_date FROM tracks ORDER BY ms DESC LIMIT 100", null
+            "SELECT title,artist,ms,plays,last_date FROM tracks ORDER BY ms DESC" +
+                (limit?.let { " LIMIT ${it.coerceAtLeast(0)}" } ?: ""), null
         )
         while (c.moveToNext()) {
             out.add(TrackRow(c.getString(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(4)))
@@ -137,17 +159,17 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
 
     private fun esc(s: String): String {
         val v = s.replace("\"", "\"\"")
-        return if (v.any { it == ',' || it == '\n' || it == '"' }) "\"$v\"" else v
+        return if (v.any { it == ',' || it == '\n' || it == '\r' || it == '"' }) "\"$v\"" else v
     }
 
     private data class CsvFile(val name: String, val content: String)
 
     private fun buildCsvFiles(): List<CsvFile> {
         val sbDay = StringBuilder("date,seconds\n")
-        dayRows().forEach { sbDay.append(esc(it.date)).append(',').append(it.ms / 1000).append('\n') }
+        dayRows(null).forEach { sbDay.append(esc(it.date)).append(',').append(it.ms / 1000).append('\n') }
 
         val sbTrack = StringBuilder("title,artist,seconds,plays,last_date\n")
-        trackRows().forEach {
+        trackRows(null).forEach {
             sbTrack.append(esc(it.title)).append(',').append(esc(it.artist)).append(',')
                 .append(it.ms / 1000).append(',').append(it.plays).append(',')
                 .append(esc(it.lastDate)).append('\n')
@@ -155,7 +177,7 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
 
         val sbEvent = StringBuilder("date,started_at,title,artist,seconds\n")
         val c = readableDatabase.rawQuery(
-            "SELECT date,started_at,title,artist,ms FROM events ORDER BY id DESC LIMIT 20000", null
+            "SELECT date,started_at,title,artist,ms FROM events ORDER BY id DESC", null
         )
         while (c.moveToNext()) {
             sbEvent.append(esc(c.getString(0))).append(',').append(esc(c.getString(1))).append(',')
@@ -176,55 +198,65 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
         val files = buildCsvFiles()
         val label = "Download/lxstats/"
         val written = ArrayList<String>()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = appCtx.contentResolver
-            for (f in files) {
-                // 先删同名旧文件，避免系统生成 daily(1).csv 这类副本
-                resolver.delete(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-                    arrayOf(f.name, "${Environment.DIRECTORY_DOWNLOADS}/lxstats%")
-                )
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/lxstats")
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appCtx.contentResolver
+                val path = "${Environment.DIRECTORY_DOWNLOADS}/lxstats/"
+                for (f in files) {
+                    val old = ArrayList<Uri>()
+                    resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        arrayOf(MediaStore.MediaColumns._ID),
+                        "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                        arrayOf(f.name, path), null)?.use { c ->
+                        while (c.moveToNext()) old.add(android.content.ContentUris.withAppendedId(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)))
+                    }
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, path)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw java.io.IOException("无法创建 ${f.name}")
+                    try {
+                        val stream = resolver.openOutputStream(uri, "w")
+                            ?: throw java.io.IOException("无法打开 ${f.name}")
+                        stream.use { it.write(f.content.toByteArray(Charsets.UTF_8)) }
+                        // 新文件完整写入后才删旧文件；路径精确匹配，不能误删 lxstats-backup。
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        if (resolver.update(uri, values, null, null) <= 0)
+                            throw java.io.IOException("无法发布 ${f.name}")
+                        old.forEach { oldUri ->
+                            try { resolver.delete(oldUri, null, null) } catch (_: Exception) { }
+                        }
+                        written.add(label + f.name)
+                    } catch (e: Exception) {
+                        try { resolver.delete(uri, null, null) } catch (_: Exception) { }
+                        throw e
+                    }
                 }
-                val uri: Uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: continue
-                resolver.openOutputStream(uri, "w")?.use {
-                    it.write(f.content.toByteArray(Charsets.UTF_8))
-                } ?: continue
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                written.add(label + f.name)
+            } else {
+                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "lxstats")
+                if (!dir.exists() && !dir.mkdirs()) throw java.io.IOException("无法创建下载目录")
+                for (f in files) {
+                    File(dir, f.name).writeText(f.content, Charsets.UTF_8)
+                    written.add(label + f.name)
+                }
             }
-        } else {
-            val dir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "lxstats"
-            )
-            dir.mkdirs()
-            for (f in files) {
-                File(dir, f.name).writeText(f.content, Charsets.UTF_8)
-                written.add(label + f.name)
-            }
-        }
-
-        if (written.isEmpty()) {
-            // 极少数 ROM 的 MediaStore 异常时退回私有目录，保证数据不丢
+            return ExportResult(label, written)
+        } catch (_: Exception) {
+            // 包括无权限、部分写入失败、MediaStore 异常；备用目录始终导出完整三份。
             val base = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: appCtx.filesDir
             val dir = File(base, "export")
-            dir.mkdirs()
-            for (f in files) {
+            if (!dir.exists() && !dir.mkdirs()) throw java.io.IOException("无法创建备用导出目录")
+            val fallback = files.map { f ->
                 File(dir, f.name).writeText(f.content, Charsets.UTF_8)
-                written.add(f.name)
+                f.name
             }
-            return ExportResult("Android/data/com.lxstats/files/Documents/export/（备用）", written)
+            return ExportResult("${dir.absolutePath}（备用）", fallback)
         }
-        return ExportResult(label, written)
     }
 }

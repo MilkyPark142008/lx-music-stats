@@ -5,7 +5,7 @@ object StatsConfig {
     const val TICK_MS = 1000L
     const val RESCAN_MS = 15000L
 
-    // 单次 tick 允许计入的最大真实时间，防止后台被冻结后一次性补记
+    // 单次间隔过长时不凭过期的 PLAYING 状态补记；播放时由唤醒锁维持正常采样。
     const val MAX_TICK_MS = 4000L
     const val SEEK_TOLERANCE_MS = 3000L
     const val CHANNEL_ID = "lxstats_fg"
