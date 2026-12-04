@@ -66,6 +66,7 @@ jobs:
             build.log
             app/build/reports/
             app/build/test-results/
+            app/build/intermediates/lint_intermediate_text_report/
           if-no-files-found: warn
           retention-days: 14
       - name: Upload APK

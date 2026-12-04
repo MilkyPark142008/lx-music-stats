@@ -58,6 +58,23 @@ java.lang.ClassCastException: class com.lxstats.StatsDb cannot be cast to class 
 本地只做文件预检和差异检查；修复后是否全部通过仍需重新推送到 GitHub Actions 验证。
 这份 ZIP 没有完成的 Lint 报告，不能据此认定 Lint 已通过。
 
+## 构建诊断补充：高级权限的 Lint 例外
+
+后续 `build.log` 显示 `testDebugUnitTest` 和 `assembleDebug` 已完成，
+说明上次数据库兼容性异常不再阻塞本次测试。最终失败步骤为 `lintDebug`：
+1 个错误、51 个警告，唯一错误为 Manifest 中 `WRITE_SECURE_SETTINGS`
+触发的 `ProtectedPermissions`。
+
+该权限是有意声明的可选 ADB/Shizuku 高级授权，普通权限弹窗不能获得它；
+授权代码使用 shell `pm grant`，使用前检查实际权限，ROM 拒绝时仍可手动开启通知使用权。
+因此保留声明，仅在这一条 `<uses-permission>` 上添加
+`tools:ignore="ProtectedPermissions"` 并写明理由。
+这不是自动授权，也没有关闭 Lint、忽略所有错误或添加全项目 baseline。
+
+工作流继续保留单元测试与 `lintDebug`，并额外上传 Lint 纯文本报告目录，
+便于进一步排查那 51 个警告。本次日志没有警告详情，不能宣称它们均已修复。
+修复后的 Lint 结果仍需推送 GitHub 后确认；本地只运行文件预检。
+
 ## 仍需真机验证 / 平台限制
 
 - Android 12+ 后台启动限制、Android 14 specialUse 前台服务以及不同 ROM 省电行为仍需设备实测。

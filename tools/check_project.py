@@ -21,6 +21,15 @@ def check():
     for path in xml_files:
         ET.parse(path)
     manifest = ET.parse(ROOT / "app/src/main/AndroidManifest.xml").getroot()
+    # 高级权限为明确的单点 Lint 例外，禁止把抑制扩大到整个 Manifest。
+    tools_ignore = "{http://schemas.android.com/tools}ignore"
+    assert manifest.get(tools_ignore) is None, "Do not suppress Lint on the manifest root"
+    protected = [node for node in manifest.findall("uses-permission")
+                 if node.get(ANDROID + "name") == "android.permission.WRITE_SECURE_SETTINGS"]
+    assert len(protected) == 1 and protected[0].get(tools_ignore) == "ProtectedPermissions"
+    assert all(node is protected[0] for node in manifest.iter()
+               if "ProtectedPermissions" in (node.get(tools_ignore) or "").split(",")), \
+        "ProtectedPermissions must only be suppressed on WRITE_SECURE_SETTINGS"
     receiver = manifest.find("application/receiver")
     assert receiver is not None and receiver.get(ANDROID + "exported") == "false"
     for node in manifest.findall("application/service"):

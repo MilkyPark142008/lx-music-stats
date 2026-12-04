@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Android 9 及以下写公共 Download 目录才需要；Android 10+ 走 MediaStore，无需此权限 -->
     <uses-permission
@@ -15,9 +16,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- 可选高级权限，由 Shizuku/ADB 在用户主动授权时授予。
-         仅主动登记服务时写设置；后台恢复不重新授予被撤销的权限。 -->
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- 可选高级权限：不会通过普通运行时权限弹窗获得，只在用户主动选择
+         ADB/Shizuku 的 pm grant 时尝试授予（部分 ROM 仍可能拒绝）。
+         必须声明该权限才能执行此授权；代码在使用前检查是否已实际授予。
+         仅对此有意声明抑制 ProtectedPermissions，不关闭其他 Lint 检查。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
 
     <!-- 开机恢复入口；是否允许自启动仍由系统和用户的省电策略决定。 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
