@@ -8,6 +8,7 @@ import android.service.notification.StatusBarNotification
 class StatsListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
+        ServiceDiagnostics.record(this, "LISTENER_CONNECTED", "通知监听器已连接，尝试启动计时服务")
         RecorderService.ensureStarted(this)
         KeepAlive.schedule(this)
     }
@@ -25,6 +26,7 @@ class StatsListenerService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         // 短暂重绑不停止引擎、不结算、不重复计次。
         KeepAlive.wakeSoon(this)
+        ServiceDiagnostics.record(this, "LISTENER_DISCONNECTED", "通知监听断开，已登记有限复查；计时服务不主动停止")
         super.onListenerDisconnected()
     }
 

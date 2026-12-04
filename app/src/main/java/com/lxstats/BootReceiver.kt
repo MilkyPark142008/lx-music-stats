@@ -12,8 +12,14 @@ class BootReceiver : BroadcastReceiver() {
                 Intent.ACTION_MY_PACKAGE_REPLACED, KeepAlive.ACTION_PULSE)) return
         val pending = goAsync()
         val app = context.applicationContext
+        val source = intent.action.orEmpty()
+        val followUps = intent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, 0).coerceIn(0, 2)
         Thread {
-            try { KeepAlive.pulse(app) }
+            try {
+                // 周期/短期广播到达后续约一次周期；普通心跳检查不改变已有闹钟。
+                KeepAlive.schedule(app)
+                KeepAlive.pulse(app, source = source, followUps = followUps)
+            }
             catch (e: Exception) { Log.w("LXstats", "广播恢复检查失败", e) }
             finally { pending.finish() }
         }.start()

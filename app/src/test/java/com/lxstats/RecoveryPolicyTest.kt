@@ -17,6 +17,14 @@ class RecoveryPolicyTest {
         assertFalse(RecoveryPolicy.fresh(10_000L, 100_000L, 31_000L, 121_000L))
         assertFalse(RecoveryPolicy.fresh(10_000L, 100_000L, 11_000L, 99_000L))
     }
+    @Test fun retryDelayKeepsShortRecoveryOpportunity() {
+        assertEquals(0L, RecoveryPolicy.retryDelay(0L, 100_000L))
+        assertEquals(30_000L, RecoveryPolicy.retryDelay(100_000L, 130_000L))
+        assertEquals(1L, RecoveryPolicy.retryDelay(100_000L, 159_999L))
+        assertEquals(0L, RecoveryPolicy.retryDelay(100_000L, 160_000L))
+        assertEquals(0L, RecoveryPolicy.retryDelay(100_000L, 99_000L))
+    }
+
     @Test fun attemptsAreThrottledAndClockRollbackCanRecover() {
         assertTrue(RecoveryPolicy.retryAllowed(0L, 100_000L))
         assertFalse(RecoveryPolicy.retryAllowed(100_000L, 159_999L))

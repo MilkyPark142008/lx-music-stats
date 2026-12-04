@@ -97,7 +97,10 @@ class RecordingStoreTest {
         StatsDb(context).use { helper ->
             assertEquals(1234L, helper.totalMs())
             assertEquals(0L, helper.readLive()!!.writtenAt)
-            assertEquals(4, helper.readableDatabase.version)
+            assertEquals(0L, helper.readLive()!!.countedAt)
+            assertEquals(5, helper.readableDatabase.version)
+            helper.recordDiagnostic("UPGRADE", "旧统计保留")
+            assertEquals("UPGRADE", helper.diagnosticRows().single().kind)
         }
     }
 }

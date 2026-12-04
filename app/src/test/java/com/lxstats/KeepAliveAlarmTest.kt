@@ -1,0 +1,88 @@
+package com.lxstats
+
+import android.app.AlarmManager
+import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
+
+/** Android 26 通过安全设置模拟用户已授予通知使用权，不启动实际后台服务。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26], manifest = Config.NONE)
+class KeepAliveAlarmTest {
+    private lateinit var context: Context
+    private lateinit var manager: AlarmManager
+
+    @Before fun reset() {
+        context = RuntimeEnvironment.getApplication()
+        context.deleteDatabase("lxstats.db")
+        context.getFileStreamPath("recovery.lock").delete()
+        manager = context.getSystemService(AlarmManager::class.java)
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", SecureToggle.NLS_SVC)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+    }
+
+    @After fun clean() {
+        KeepAlive.cancel(context)
+        context.deleteDatabase("lxstats.db")
+        context.getFileStreamPath("recovery.lock").delete()
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+    }
+
+    @Test fun healthyGuardHeartbeatDoesNotPostponePeriodicAlarm() {
+        KeepAlive.schedule(context)
+        val due = shadowOf(manager).peekNextScheduledAlarm()!!.triggerAtTime
+        repeat(4) {
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(15))
+            StatsDb(context).use { db ->
+                db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
+                    "pkg", 0L, -1L, 0f, "ready"))
+            }
+            KeepAlive.pulse(context, source = "guard-heartbeat")
+            assertEquals(due, shadowOf(manager).peekNextScheduledAlarm()!!.triggerAtTime)
+        }
+    }
+
+    @Test fun throttledShortRecoverySchedulesRemainingCooldownInsteadOfDroppingIt() {
+        val now = System.currentTimeMillis()
+        java.io.RandomAccessFile(context.getFileStreamPath("recovery.lock"), "rw").use { it.writeLong(now) }
+        val elapsed = SystemClock.elapsedRealtime()
+        KeepAlive.pulse(context, source = "short-alarm", followUps = 2)
+        val alarm = shadowOf(manager).peekNextScheduledAlarm()!!
+        assertTrue(alarm.triggerAtTime - elapsed in 1000L..(RecoveryPolicy.RETRY_MS + 1000L))
+        assertEquals(1, shadowOf(alarm.operation!!).savedIntent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, -1))
+    }
+
+    @Test fun sameProcessLockContentionKeepsOneFollowUp() {
+        java.io.RandomAccessFile(context.getFileStreamPath("recovery.lock"), "rw").use { file ->
+            val lock = file.channel.lock()
+            try {
+                KeepAlive.pulse(context, source = "short-alarm", followUps = 2)
+                val alarm = shadowOf(manager).peekNextScheduledAlarm()!!
+                assertEquals(1, shadowOf(alarm.operation!!).savedIntent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, -1))
+            } finally { lock.release() }
+        }
+    }
+
+    @Test fun shortAlarmCarriesBoundedBudgetAndPermissionRevocationCancelsIt() {
+        KeepAlive.wakeSoon(context, 1000L, 99)
+        var alarm = shadowOf(manager).peekNextScheduledAlarm()!!
+        assertEquals(2, shadowOf(alarm.operation!!).savedIntent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, -1))
+        KeepAlive.wakeSoon(context, 1000L, -1)
+        alarm = shadowOf(manager).peekNextScheduledAlarm()!!
+        assertEquals(0, shadowOf(alarm.operation!!).savedIntent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, -1))
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+        KeepAlive.pulse(context)
+        assertNull(shadowOf(manager).peekNextScheduledAlarm())
+    }
+}

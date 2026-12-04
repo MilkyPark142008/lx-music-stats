@@ -17,22 +17,24 @@ import java.util.Locale
 data class DayRow(val date: String, val ms: Long)
 data class TrackRow(val title: String, val artist: String, val ms: Long, val plays: Long, val lastDate: String)
 data class ExportResult(val dir: String, val files: List<String>)
+data class DiagnosticRow(val at: Long, val kind: String, val detail: String)
 
 /**
  * 服务进程（:stats）与界面进程（主进程）之间的实时状态桥。
- * 服务每秒写一行，界面每秒读一行 —— 用数据库而不是静态变量，
- * 这样把服务拆到独立进程后，划掉界面也不会影响计时，界面仍能显示实时数据。
+ * 服务每秒写一行，界面每秒读一行 —— 用数据库而不是静态变量。
+ * 界面任务不控制计时生命周期；独立进程仍可能被厂商按整个应用清理。
  */
 data class LiveRow(
     val tickAt: Long, val connected: Boolean, val state: String,
     val title: String, val artist: String, val sessionMs: Long,
     val pkg: String, val durationMs: Long, val posMs: Long,
-    val speed: Float, val debug: String, val writtenAt: Long = System.currentTimeMillis()
+    val speed: Float, val debug: String, val writtenAt: Long = System.currentTimeMillis(),
+    val countedAt: Long = 0L
 )
 
 // 旧 Android 的 SQLiteOpenHelper 只有 close() 方法，并未实现 AutoCloseable。
 // 显式实现 Java Closeable，使 Kotlin use 在 minSdk 26 及以上都能安全关闭资源。
-class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 4), Closeable {
+class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 5), Closeable {
 
     private val appCtx = ctx.applicationContext
 
@@ -57,6 +59,7 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
         )
         createLiveTable(db)
         createRecordingTable(db)
+        createDiagnosticsTable(db)
     }
 
     private fun createRecordingTable(db: SQLiteDatabase) {
@@ -70,7 +73,8 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
             "CREATE TABLE IF NOT EXISTS live (" +
                 "id INTEGER PRIMARY KEY CHECK (id=1), tick_at INTEGER, connected INTEGER, " +
                 "state TEXT, title TEXT, artist TEXT, session_ms INTEGER, pkg TEXT, " +
-                "duration_ms INTEGER, pos_ms INTEGER, speed REAL, debug TEXT, written_at INTEGER NOT NULL DEFAULT 0)"
+                "duration_ms INTEGER, pos_ms INTEGER, speed REAL, debug TEXT, written_at INTEGER NOT NULL DEFAULT 0, " +
+                "counted_at INTEGER NOT NULL DEFAULT 0)"
         )
     }
 
@@ -85,17 +89,56 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
         }
         if (!hasWrittenAt)
             db.execSQL("ALTER TABLE live ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0")
+        val hasCountedAt = db.rawQuery("PRAGMA table_info(live)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) if (cursor.getString(1) == "counted_at") found = true
+            found
+        }
+        if (!hasCountedAt)
+            db.execSQL("ALTER TABLE live ADD COLUMN counted_at INTEGER NOT NULL DEFAULT 0")
+        createDiagnosticsTable(db)
+    }
+
+    private fun createDiagnosticsTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS service_diagnostics (" +
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL)")
+    }
+
+    /** 仅保存最近 100 条事件，不保存逐秒日志。 */
+    fun recordDiagnostic(kind: String, detail: String, at: Long = System.currentTimeMillis()) {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            database.execSQL("INSERT INTO service_diagnostics(at,kind,detail) VALUES(?,?,?)",
+                arrayOf<Any>(at, kind, detail.take(1000)))
+            database.execSQL("DELETE FROM service_diagnostics WHERE id NOT IN " +
+                "(SELECT id FROM service_diagnostics ORDER BY id DESC LIMIT 100)")
+            database.setTransactionSuccessful()
+        } finally { database.endTransaction() }
+    }
+
+    fun diagnosticRows(limit: Int = 8): List<DiagnosticRow> = readableDatabase.rawQuery(
+        "SELECT at,kind,detail FROM service_diagnostics ORDER BY id DESC LIMIT ${limit.coerceIn(0, 100)}", null
+    ).use { cursor ->
+        val out = ArrayList<DiagnosticRow>()
+        while (cursor.moveToNext()) out.add(DiagnosticRow(cursor.getLong(0), cursor.getString(1), cursor.getString(2)))
+        out
+    }
+
+    fun diagnosticText(limit: Int = 8): String {
+        val format = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
+        return diagnosticRows(limit).joinToString("\n") { "${format.format(Date(it.at))} ${it.kind} · ${it.detail}" }
     }
 
     fun writeLive(r: LiveRow) {
         try {
             writableDatabase.execSQL(
                 "INSERT OR REPLACE INTO live" +
-                    "(id,tick_at,connected,state,title,artist,session_ms,pkg,duration_ms,pos_ms,speed,debug,written_at)" +
-                    " VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "(id,tick_at,connected,state,title,artist,session_ms,pkg,duration_ms,pos_ms,speed,debug,written_at,counted_at)" +
+                    " VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 arrayOf<Any>(
                     r.tickAt, if (r.connected) 1 else 0, r.state, r.title, r.artist,
-                    r.sessionMs, r.pkg, r.durationMs, r.posMs, r.speed.toDouble(), r.debug, r.writtenAt
+                    r.sessionMs, r.pkg, r.durationMs, r.posMs, r.speed.toDouble(), r.debug, r.writtenAt, r.countedAt
                 )
             )
         } catch (e: Exception) { android.util.Log.e("LXstats", "写入心跳失败", e) }
@@ -111,7 +154,7 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
                     artist = c.getString(5) ?: "", sessionMs = c.getLong(6),
                     pkg = c.getString(7) ?: "", durationMs = c.getLong(8),
                     posMs = c.getLong(9), speed = c.getDouble(10).toFloat(),
-                    debug = c.getString(11) ?: "", writtenAt = c.getLong(12)
+                    debug = c.getString(11) ?: "", writtenAt = c.getLong(12), countedAt = c.getLong(13)
                 )
             } else null
             c.close()
@@ -189,10 +232,16 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
         }
         c.close()
 
+        val diagnostics = StringBuilder("time,kind,detail\n")
+        diagnosticRows(100).forEach {
+            diagnostics.append(esc(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(it.at))))
+                .append(',').append(esc(it.kind)).append(',').append(esc(it.detail)).append('\n')
+        }
         return listOf(
             CsvFile("daily.csv", sbDay.toString()),
             CsvFile("tracks.csv", sbTrack.toString()),
-            CsvFile("events.csv", sbEvent.toString())
+            CsvFile("events.csv", sbEvent.toString()),
+            CsvFile("diagnostics.csv", diagnostics.toString())
         )
     }
 
@@ -251,7 +300,7 @@ class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.
             }
             return ExportResult(label, written)
         } catch (_: Exception) {
-            // 包括无权限、部分写入失败、MediaStore 异常；备用目录始终导出完整三份。
+            // 包括无权限、部分写入失败、MediaStore 异常；备用目录始终导出完整四份。
             val base = appCtx.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: appCtx.filesDir
             val dir = File(base, "export")
             if (!dir.exists() && !dir.mkdirs()) throw java.io.IOException("无法创建备用导出目录")

@@ -20,6 +20,12 @@ object ServiceReconnect {
             p("请先在系统「通知使用权」中开启 LXstats；恢复不会自动补回被关闭的权限。")
             return Outcome(false, log.toString())
         }
+        p("操作前状态：" + StatsDb(app).use { helper ->
+            val live = helper.readLive()
+            "心跳=${live?.writtenAt ?: 0L}，有效计时=${live?.countedAt ?: 0L}；" +
+                RecordingStatus.resolve(live, KeepAlive.running(live), System.currentTimeMillis()).label
+        })
+        ServiceDiagnostics.record(app, "MANUAL_RECONNECT", "用户主动请求重连，不切换权限")
         val before = StatsDb(app).use { it.readLive()?.tickAt ?: 0L }
         val requestedAt = SystemClock.elapsedRealtime()
         val sameBootBefore = before.takeIf { it <= requestedAt } ?: 0L
@@ -39,7 +45,9 @@ object ServiceReconnect {
             ok = KeepAlive.ready(live) && live != null &&
                 live.tickAt > sameBootBefore && live.tickAt >= requestedAt
         }
-        p(if (ok) "✅ 已确认新心跳，媒体访问可用。" else "⚠️ 没有确认恢复成功。")
+        p(if (ok) "✅ 已确认新心跳，媒体访问可用（不等于已经累计播放时间）。" else "⚠️ 没有确认恢复成功。")
+        val history = StatsDb(app).use { it.diagnosticText(6) }
+        if (history.isNotBlank()) p("最近后台事件（历史）：\n$history")
         if (!ok) {
             val live = StatsDb(app).use { it.readLive() }
             if (live?.debug?.isNotBlank() == true) p("最近诊断：${live.debug}")

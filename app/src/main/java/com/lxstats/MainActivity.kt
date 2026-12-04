@@ -15,6 +15,8 @@ class MainActivity : Activity() {
     private lateinit var db: StatsDb
     private val handler = Handler(Looper.getMainLooper())
     private var refreshing = false
+    private var diagnosticsText = ""
+    private var diagnosticsRefreshAt = 0L
 
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -55,11 +57,21 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // 每次进界面都检查服务心跳；停摆则请求系统重新绑定。
-        // 直接写 Settings.Secure 或 Shizuku 授权后，系统不保证立刻重绑通知监听服务。
-        if (SecureToggle.isListenerEnabled(this)) RecorderService.ensureStarted(this)
+        // 在启动请求之前保留旧心跳，避免重新打开后新状态覆盖中断证据。
+        val previous = db.readLive()
+        val wasStale = previous != null && !KeepAlive.running(previous)
+        val granted = SecureToggle.isListenerEnabled(this)
+        if (granted) RecorderService.ensureStarted(this) // Activity 可见时主动启动。
         val app = applicationContext
-        Thread { KeepAlive.pulse(app) }.start()
+        Thread {
+            if (wasStale && previous != null) {
+                ServiceDiagnostics.record(app, "UI_FOUND_STALE", "打开界面前服务未就绪；上次心跳=${previous.writtenAt}，有效计时=${previous.countedAt}")
+                ServiceDiagnostics.collectPreviousExit(app)
+            }
+            KeepAlive.schedule(app)
+            KeepAlive.pulse(app, source = "activity-resume", followUps = 2)
+        }.start()
+        diagnosticsRefreshAt = 0L
         render()
         refreshing = true
         handler.removeCallbacks(refreshRunnable)
@@ -87,10 +99,11 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.tv_total).text = fmt(db.totalMs())
         findViewById<TextView>(R.id.tv_plays).text = db.totalPlays().toString()
 
-        val playing = svcAlive && live?.state == "PLAYING"
+        val status = RecordingStatus.resolve(live, KeepAlive.running(live), System.currentTimeMillis())
+        val recording = status == RecordingStatus.State.RECORDING
         findViewById<TextView>(R.id.tv_live_badge).apply {
-            text = if (playing) "● 正在播放" else "○ 未在播放"
-            setBackgroundResource(if (playing) R.drawable.badge_ok else R.drawable.badge_neutral)
+            text = (if (recording) "● " else "○ ") + status.label
+            setBackgroundResource(if (recording) R.drawable.badge_ok else R.drawable.badge_neutral)
         }
         findViewById<TextView>(R.id.tv_live_title).text =
             if (live == null || live.title.isBlank()) "（等待 LX Music 播放）"
@@ -112,14 +125,21 @@ class MainActivity : Activity() {
             }
         }.trimEnd()
 
-        findViewById<TextView>(R.id.tv_debug).text = when {
-            !svcAlive -> buildString {
-                append(if (KeepAlive.running(live)) "计时服务在运行，但媒体访问不可用。" else "计时服务未就绪。")
-                append("\n请到「设置与权限」确认通知使用权，或点「立即重新连接」。")
-                if (live?.debug?.isNotBlank() == true) append("\n最近诊断：").append(live.debug)
-            }
-            live == null || live.debug.isBlank() -> "（等待 LX Music 播放）"
-            else -> live.debug
+        val elapsedNow = android.os.SystemClock.elapsedRealtime()
+        if (diagnosticsRefreshAt == 0L || elapsedNow - diagnosticsRefreshAt >= 5000L) {
+            diagnosticsText = try { db.diagnosticText(10) } catch (_: Exception) { "诊断读取失败" }
+            diagnosticsRefreshAt = elapsedNow
+        }
+        val timeFormat = java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
+        fun stamp(at: Long) = if (at > 0L) timeFormat.format(java.util.Date(at)) else "暂无"
+        findViewById<TextView>(R.id.tv_debug).text = buildString {
+            append("当前：").append(status.label)
+            append("\n最近心跳：").append(stamp(live?.writtenAt ?: 0L))
+            append("\n最近有效计时：").append(stamp(live?.countedAt ?: 0L))
+            if (!svcAlive) append("\n请确认通知使用权与后台策略，或到设置点立即重连。")
+            if (live?.debug?.isNotBlank() == true) append("\n").append(live.debug)
+            if (diagnosticsText.isNotBlank()) append("\n\n最近后台事件（历史，不代表当前异常）：\n").append(diagnosticsText)
+            append("\n\n划掉后仍漏记：导出 CSV，提供 diagnostics.csv；未知中断不补记。")
         }
     }
 

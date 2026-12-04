@@ -9,7 +9,12 @@ object RecoveryPolicy {
         tickAt > 0L && writtenAt > 0L &&
             elapsedNow - tickAt in 0L..STALE_MS &&
             wallNow - writtenAt in 0L..STALE_MS
-
     fun retryAllowed(lastAttempt: Long, wallNow: Long): Boolean =
-        lastAttempt <= 0L || wallNow < lastAttempt || wallNow - lastAttempt >= RETRY_MS
+        retryDelay(lastAttempt, wallNow) == 0L
+
+    /** 被节流的短期恢复要保留下一次机会，不能直接退回十五分钟周期。 */
+    fun retryDelay(lastAttempt: Long, wallNow: Long): Long =
+        if (lastAttempt <= 0L || wallNow < lastAttempt) 0L
+        else (RETRY_MS - (wallNow - lastAttempt)).coerceAtLeast(0L)
+
 }

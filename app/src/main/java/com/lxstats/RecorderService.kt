@@ -49,6 +49,11 @@ class RecorderService : Service() {
     private var missingSince = 0L
     private var stopReason = "计时服务已停止；请检查通知使用权或等待系统恢复"
     private var foregroundError = ""
+    private var countedAt = 0L
+    private var lastMediaRecoveryAt = 0L
+    private var lastPublishedStatus = ""
+    private var lastNotificationText = ""
+    private var recoveringFromGap = false
     @Volatile private var stopping = false
 
     companion object {
@@ -59,6 +64,8 @@ class RecorderService : Service() {
                 true
             } catch (e: Exception) {
                 Log.w("LXstats", "计时服务启动被系统拒绝", e)
+                val app = context.applicationContext
+                Thread { ServiceDiagnostics.record(app, "START_REJECTED", "前台服务启动被拒绝：${e.javaClass.simpleName}；后台启动请求不保证被系统允许") }.start()
                 false
             }
         }
@@ -93,6 +100,14 @@ class RecorderService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:recording")
             .apply { setReferenceCounted(false) }
         worker.post {
+            val previous = db.readLive()
+            countedAt = previous?.countedAt ?: 0L
+            recoveringFromGap = previous != null
+            if (recoveringFromGap) {
+                diagnostic("RECORDING_GAP", "计时服务重新创建；上次心跳=${previous?.writtenAt}，有效计时=$countedAt。无法核实两次服务之间的间隔，不补记。")
+                ServiceDiagnostics.collectPreviousExit(this)
+            }
+            diagnostic("SERVICE_CREATED", "独立计时服务启动，pid=${android.os.Process.myPid()}；前台提升=${foregroundError.isBlank()}")
             try { session = store.restore() } catch (e: Exception) { Log.w("LXstats", "恢复会话失败", e) }
             if (foregroundError.isBlank()) worker.post(ticker)
             else publish(false, "SERVICE_STOPPED", 0L, -1L, 0f, foregroundError)
@@ -105,14 +120,22 @@ class RecorderService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        worker.post { safeTick() }
+        worker.post {
+            if (intent == null) diagnostic("STICKY_RESTART", "系统重新创建 sticky 服务，不补记停机间隔")
+            safeTick()
+        }
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // 只移除界面任务不应停止 started service；先登记兜底，回调不保证在强杀前完成。
         KeepAlive.wakeSoon(this)
+        worker.post {
+            diagnostic("TASK_REMOVED", "最近任务被划掉；计时服务未主动停止，执行一次媒体检查")
+            safeTick()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
@@ -123,10 +146,11 @@ class RecorderService : Service() {
             detachController()
             if (subscribed) try { sessions.removeOnActiveSessionsChangedListener(sessionsChanged) } catch (_: Exception) { }
             releaseWakeLock()
+            diagnostic("SERVICE_DESTROYED", "收到服务销毁回调；${if (foregroundError.isBlank()) stopReason else foregroundError}")
             // 明细每拍已提交；不清除 active_recording，系统重启服务可接续，不重复计次。
             try { db.writeLive(LiveRow(SystemClock.elapsedRealtime(), false, "SERVICE_STOPPED", title, artist,
                 session?.ms ?: 0L, StatsConfig.TARGET_PACKAGE, 0L, lastPosition, 1f,
-                if (foregroundError.isNotBlank()) foregroundError else stopReason)) } catch (_: Exception) { }
+                if (foregroundError.isNotBlank()) foregroundError else stopReason, countedAt = countedAt)) } catch (_: Exception) { }
             store.close()
             db.close()
             thread.quitSafely()
@@ -136,19 +160,23 @@ class RecorderService : Service() {
         super.onDestroy()
     }
 
+    private fun notification(text: String): Notification {
+        val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, StatsConfig.CHANNEL_ID)
+            .setContentTitle("LXstats · 后台听歌统计")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(pending)
+            .setOngoing(true).setOnlyAlertOnce(true).build()
+    }
+
     private fun startNotification() {
         try {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(
                 StatsConfig.CHANNEL_ID, "LXstats 后台计时", NotificationManager.IMPORTANCE_LOW
             ))
-            val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val notification = Notification.Builder(this, StatsConfig.CHANNEL_ID)
-                .setContentTitle("LXstats 自动记录中")
-                .setContentText("后台监听 LX Music，无需打开界面开始记录")
-                .setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(pending)
-                .setOngoing(true).setOnlyAlertOnce(true).build()
+            val notification = notification("正在连接媒体会话；划掉界面不主动停止统计")
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(StatsConfig.FG_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else startForeground(StatsConfig.FG_NOTIFICATION_ID, notification)
@@ -171,6 +199,7 @@ class RecorderService : Service() {
             try { releaseWakeLock() } catch (_: Exception) { }
             lastTick = 0L
             lastState = null
+            recoveringFromGap = true
             try { publish(false, "ERROR", 0L, -1L, 1f, "计时异常：${e.javaClass.simpleName}: ${e.message}") } catch (_: Exception) { }
             Log.e("LXstats", "计时失败，将自动重试", e)
         }
@@ -197,9 +226,11 @@ class RecorderService : Service() {
             subscribed = false
             detachController()
             releaseWakeLock()
+            if (lastState == PlaybackState.STATE_PLAYING) recoveringFromGap = true
             lastState = null
             lastTick = 0L
-            publish(false, "NONE", 0L, -1L, 1f, "通知使用权未生效，等待系统重绑；请在设置页授权一次")
+            publish(false, "NONE", 0L, -1L, 1f, "媒体访问暂不可用；已授权仍可能需系统重绑，自动恢复请求受节流限制")
+            requestMediaRecovery()
             return
         }
         val candidates = active.filter { it.packageName == StatsConfig.TARGET_PACKAGE || it.packageName.startsWith("cn.toside.music.") }
@@ -215,6 +246,10 @@ class RecorderService : Service() {
         }
         val now = SystemClock.elapsedRealtime()
         val dt = if (lastTick > 0L) now - lastTick else 0L
+        if (dt > StatsConfig.MAX_TICK_MS && lastState == PlaybackState.STATE_PLAYING) {
+            recoveringFromGap = true
+            diagnostic("SAMPLING_GAP", "播放采样间隔 ${dt}ms，疑似调度延迟/冻结；该间隔不补记，重新建立基线")
+        }
         lastTick = now
         if (target == null) {
             releaseWakeLock()
@@ -269,6 +304,11 @@ class RecorderService : Service() {
         if (decision.elapsedMs > 0L) {
             session = store.append(session, newKey, title, artist, date, startedAt,
                 decision.elapsedMs, position, wallNow)
+            countedAt = wallNow
+            if (recoveringFromGap) {
+                diagnostic("RECORDING_RESUMED", "已确认新的有效计时，恢复记录；先前未知中断未补记")
+                recoveringFromGap = false
+            }
         } else session?.let {
             store.checkpoint(it, position, wallNow)
             session = it.copy(lastPosition = position, lastSeenAt = wallNow)
@@ -310,9 +350,43 @@ class RecorderService : Service() {
         wakeRenewedAt = 0L
     }
 
+    private fun diagnostic(kind: String, detail: String) {
+        try { db.recordDiagnostic(kind, detail) }
+        catch (e: Exception) { Log.w("LXstats", "保存服务诊断失败", e) }
+    }
+
+    /** 引擎仍活着但媒体访问失效时自己请求恢复，无需首页或可选无障碍在线。 */
+    private fun requestMediaRecovery() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastMediaRecoveryAt > 0L && now - lastMediaRecoveryAt < RecoveryPolicy.RETRY_MS) return
+        lastMediaRecoveryAt = now
+        KeepAlive.pulse(this, source = "recorder-media-unavailable")
+    }
+
     private fun publish(connected: Boolean, state: String, duration: Long, position: Long, speed: Float, debug: String) {
-        db.writeLive(LiveRow(SystemClock.elapsedRealtime(), connected, state, title, artist,
+        val live = LiveRow(SystemClock.elapsedRealtime(), connected, state, title, artist,
             session?.ms ?: 0L, controller?.packageName ?: StatsConfig.TARGET_PACKAGE,
-            duration, position, speed, if (foregroundError.isBlank()) debug else "$foregroundError\n$debug"))
+            duration, position, speed, if (foregroundError.isBlank()) debug else "$foregroundError\n$debug",
+            countedAt = countedAt)
+        val recordingStatus = RecordingStatus.resolve(live, true, live.writtenAt)
+        val status = "$connected:$state:$title:$artist:$recordingStatus"
+        if (status != lastPublishedStatus) {
+            diagnostic("MEDIA_STATE", "${recordingStatus.label}；媒体可用=$connected，状态=$state，曲目=$title；$debug")
+            lastPublishedStatus = status
+        }
+        db.writeLive(live)
+        // 普通通知权限被拒绝仍保留前台服务，但不调用需要该权限的 notify。
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        if (foregroundError.isBlank() && !stopping && state != "SERVICE_STOPPED") {
+            val label = RecordingStatus.resolve(live, true, live.writtenAt).label
+            val text = label + if (title.isBlank()) "" else " · $title"
+            if (text != lastNotificationText) {
+                try {
+                    getSystemService(NotificationManager::class.java).notify(StatsConfig.FG_NOTIFICATION_ID, notification(text))
+                    lastNotificationText = text
+                } catch (e: Exception) { Log.w("LXstats", "更新状态通知失败", e) }
+            }
+        }
     }
 }

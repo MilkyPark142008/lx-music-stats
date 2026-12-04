@@ -14,7 +14,7 @@ class GuardAccessibilityService : AccessibilityService() {
     private val check = object : Runnable {
         override fun run() {
             if (!running) return
-            KeepAlive.pulse(this@GuardAccessibilityService)
+            KeepAlive.pulse(this@GuardAccessibilityService, source = "guard-heartbeat")
             if (running) worker?.postDelayed(this, 15_000L)
         }
     }
@@ -22,6 +22,7 @@ class GuardAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (running) return
+        KeepAlive.schedule(this)
         running = true
         val t = HandlerThread("lxstats-guard").apply { start() }
         thread = t

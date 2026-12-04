@@ -3,7 +3,7 @@
 独立安装的 Android 应用，通过标准媒体会话接口记录 LX Music 的实际播放时间、曲目和播放次数。**不修改、不重编译 LX Music，也不收集音频、歌词、屏幕内容或上传统计数据。**
 
 - 应用：LXstats；包名：`com.lxstats`
-- Android 8.0+，当前版本 `1.2` / versionCode `3`
+- Android 8.0+，当前版本 `1.3` / versionCode `4`
 - 构建方式：**GitHub Actions**，无需在手机或本地配置构建环境
 - 修改说明：[BUGFIXES.md](BUGFIXES.md)
 
@@ -43,8 +43,8 @@ git push origin main
 标签发版（先确保 main 构建通过）：
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 GitHub runner 使用 JDK 17、Android SDK 34、Gradle wrapper 8.2。工作流修复 wrapper 执行位/CRLF，并单独处理 `yes | sdkmanager` 的 SIGPIPE，不把 `yes` 的 141 退出码误当 SDK 安装失败。
@@ -82,8 +82,11 @@ Android 13+ 拒绝普通通知权限不代表前台服务必然启动失败，�
 
 - 每秒查询媒体会话并提交统计/明细，播放时使用有超时的局部唤醒锁，暂停释放。
 - 心跳使用数据库在主进程、计时进程与可选 `:guard` 之间传递，并同时检查 uptime 和墙钟时间。
-- 可选守护每 15 秒检查，周期闹钟约 15 分钟；**非精确闹钟可能被系统延迟**。
+- 可选守护每 15 秒检查，周期闹钟约 15 分钟；检查本身不重新排期，避免频繁心跳无限推迟闹钟。广播到达后续约周期；**非精确闹钟可能被系统延迟**。
 - 恢复尝试跨进程用文件锁协调，自动尝试至少相隔 60 秒。
+- 划掉任务 / 监听断开后的短期闹钟携带有限复查次数，被节流时按剩余冷却时间登记复查，最多附加两次，不无限快速拉起。
+- 引擎仍运行但媒体访问失效时，自行节流请求重绑，不依赖打开首页或开启无障碍。
+- 首页和通知区分「媒体声称播放」与「已确认有效计时」；首页显示最近心跳、最近有效计时和历史后台事件。
 - 后台只请求标准 `NotificationListenerService.requestRebind`，**不再反复“关→开”安全设置，也不补回被用户关闭的授权**。
 - 撤销通知使用权后计时停止、守护闹钟取消。强制停止后通常需要用户再次打开 App。
 
@@ -107,22 +110,40 @@ Android 13+ 拒绝普通通知权限不代表前台服务必然启动失败，�
 - `daily.csv`：按日秒数
 - `tracks.csv`：按曲秒数、次数
 - `events.csv`：每次播放明细
+- `diagnostics.csv`：最近 100 条后台事件（服务启动/划掉任务/连接变化/恢复请求/中断与恢复），用于排查漏记，不是听歌时长明细。
 
 Android 10+ 使用 MediaStore，无需存储权限；Android 9 及以下需要公共目录权限。公共目录失败会回退到应用外部私有 Documents/export 或内部备用目录，提示会显示位置。CSV 是导出备份，本版本没有导入功能。
 
-数据库升级只增加心跳字段/所需表，保留旧统计。早期 `com.example.lxstats` 与当前包不同，不能覆盖安装，也不会自动迁移其数据库。
+数据库 v5 升级只新增有效计时字段与诊断表，保留旧统计和播放明细。旧版本有效计时字段默认 0，不捏造历史时间。早期 `com.example.lxstats` 与当前包不同，不能覆盖安装，也不会自动迁移其数据库。
 
 ## 6. 验证与仍待确认项
 
-新增回归测试涵盖计时边界、组件列表精确匹配、恢复节流、事务一致性、恢复不重复计次和旧数据库升级。**这些 Kotlin/Robolectric 测试由 GitHub Actions 执行。**
+新增回归测试涵盖计时边界、组件列表精确匹配、恢复节流、事务一致性、恢复不重复计次、有效计时状态、诊断保留和旧数据库升级。**这些 Kotlin/Robolectric 测试由 GitHub Actions 执行。**
 
 本次改动未执行本地 Gradle 构建或安装；轻量文件预检不代表编译/运行成功。推送后请以 Actions 结果为准，并至少在目标手机验证：
 
-1. 播放 1 分钟 → 退出界面 → 锁屏继续播放。
-2. 暂停、恢复、切歌、同曲循环、倍速与拖动进度。
-3. 关闭通知使用权，确认不再计时且不会自动重新开启。
-4. 重新开启权限，点重连，确认出现新心跳。
-5. 重启手机、升级 APK、导出 CSV，确认已有数据保留。
+1. 播放 1 分钟 → 返回桌面继续 10 分钟。
+2. **单独划掉 LXstats（不是一键清理），确认 LX Music 持续有声，10 分钟后核对累计；再做划掉后锁屏播放 30 分钟。**
+3. 暂停 2 分钟不增加，恢复和后台切歌正确累计；再检查同曲循环、倍速与拖动。
+4. 关闭通知使用权，确认不再计时且不会自动重新开启。
+5. 重新开启权限，点重连，确认出现新心跳及后续有效计时。
+6. 重启手机、覆盖升级 APK、导出四份 CSV，确认已有数据保留。
+
+针对 iQOO 15 / OriginOS 7：在系统 / i管家中确认 LXstats 自启动及允许后台运行 / 后台耗电策略（名称以实际设备为准）。先不依赖最近任务锁定做划掉验收；锁定仅做清理行为对照。若仍漏记，重新打开后立即导出 `diagnostics.csv` 并提供测试起止时间。`TASK_REMOVED` 后的 `SAMPLING_GAP`、`RECORDING_GAP`、`PROCESS_EXIT` 与恢复请求可帮助区分调度中断、服务重建、系统退出摘要和重连失败，但不能据此承诺所有 ROM 不杀后台。
+
+### 可选：划掉前后只读快照
+
+不需要电脑也可以先用首页事件与 `diagnostics.csv` 排查。如仍不能定位，可在主动连接 ADB 后使用 `tools/collect_background.sh`（不构建、不改权限、不启动/停止应用）：
+
+```bash
+adb push tools/collect_background.sh /data/local/tmp/collect_background.sh
+# LX Music 播放、LXstats 正在记录时：
+adb shell sh /data/local/tmp/collect_background.sh before > before.txt
+# 手动单独划掉 LXstats，保持音乐播放；等待 1～2 分钟，期间不要重开 LXstats：
+adb shell sh /data/local/tmp/collect_background.sh after > after.txt
+```
+
+它只输出设备型号/系统版本、相关进程、LXstats 服务/退出摘要/包状态/闹钟引用/AppOps 和少量 LXstats 标签日志，不上传、不读取其他应用通知正文。部分 ROM 会拒绝命令，此时保留错误即可；`stopped=true`、退出摘要或 PID 消失只是线索，需结合前后时间判断。日志可能包含歌名或异常信息，分享前自行检查。ADB、Shizuku、USB 充电会影响系统后台行为，最终还要断开它们复测。
 
 Android 12+ 后台启动限制、Android 14 `specialUse` 前台服务和厂商省电行为需真机验证。Shizuku API 固定 13.1.5，使用旧进程接口的反射；未来升级应迁移到受支持的 UserService。
 

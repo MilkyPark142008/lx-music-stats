@@ -14,6 +14,10 @@ def check():
         "app/debug.keystore", "app/src/main/java/com/lxstats/RecorderService.kt",
         "app/src/main/java/com/lxstats/RecoveryPolicy.kt",
         "app/src/main/java/com/lxstats/RecordingStore.kt",
+        "app/src/main/java/com/lxstats/RecordingStatus.kt",
+        "app/src/main/java/com/lxstats/ServiceDiagnostics.kt",
+        "app/src/test/java/com/lxstats/KeepAliveAlarmTest.kt",
+        "tools/collect_background.sh",
     ]
     for name in required:
         assert (ROOT / name).is_file(), f"Missing: {name}"
@@ -52,8 +56,33 @@ def check():
     con.execute(sql)
     assert con.execute("SELECT written_at FROM live").fetchone() == (0,)
     assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
+    counted_sql = re.search(r'db.execSQL\("(ALTER TABLE live ADD COLUMN counted_at[^"\n]+)"\)', source).group(1)
+    con.execute(counted_sql)
+    assert con.execute("SELECT counted_at FROM live").fetchone() == (0,)
+    con.execute("CREATE TABLE service_diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL)")
+    for i in range(105):
+        con.execute("INSERT INTO service_diagnostics(at,kind,detail) VALUES(?,?,?)", (i, "EVENT", str(i)))
+        con.execute("DELETE FROM service_diagnostics WHERE id NOT IN (SELECT id FROM service_diagnostics ORDER BY id DESC LIMIT 100)")
+    assert con.execute("SELECT COUNT(*),MIN(at),MAX(at) FROM service_diagnostics").fetchone() == (100, 5, 104)
+    assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
+    # 静态验证界面退出不停止服务、清理任务不重置已有统计。
+    for name in (".RecorderService", ".StatsListenerService"):
+        service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == name)
+        assert service.get(ANDROID + "stopWithTask") == "false"
+        assert service.get(ANDROID + "process") == ":stats"
+    recorder = (ROOT / "app/src/main/java/com/lxstats/RecorderService.kt").read_text()
+    removed = recorder.split("override fun onTaskRemoved", 1)[1].split("override fun onDestroy", 1)[0]
+    assert "stopSelf" not in removed and "endSession" not in removed and "safeTick()" in removed
+    keep_alive = (ROOT / "app/src/main/java/com/lxstats/KeepAlive.kt").read_text()
+    pulse = keep_alive.split("fun pulse(", 1)[1].split("fun listenerGranted", 1)[0]
+    assert not re.search(r'\bschedule\(', pulse), "Heartbeat must not postpone the periodic alarm"
+    assert "OverlappingFileLockException" in pulse, "Same-process lock contention must retain follow-up"
+    receiver_source = (ROOT / "app/src/main/java/com/lxstats/BootReceiver.kt").read_text()
+    assert "KeepAlive.schedule(app)" in receiver_source, "Alarm delivery must renew the periodic fallback"
+    upgrade = source.split("override fun onUpgrade", 1)[1].split("private fun createDiagnosticsTable", 1)[0]
+    assert not re.search(r'DROP\s+TABLE|DELETE\s+FROM', upgrade, re.I), "Upgrade must preserve recordings"
     con.close()
-    print(f"Project preflight passed: {len(xml_files)} XML files, Kotlin string check, heartbeat migration SQL")
+    print(f"Project preflight passed: {len(xml_files)} XML files, Kotlin string check, migration SQL, diagnostic retention, task/alarm invariants (not a build)")
 
 
 if __name__ == "__main__":

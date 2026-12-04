@@ -26,6 +26,7 @@ class SettingsActivity : Activity() {
 
     // 「服务守护 / 立即重连」卡片的即时反馈状态。
     // 旧版点了没反应，就是因为没有任何可见反馈、且 pulse 被 stale 短路直接跳过。
+    // 多入口恢复可能同时触发；日志只存少量生命周期事件。
     private var reconnecting = false
     private var reconnectLog = ""
     private var reconnectLogView: TextView? = null
@@ -289,15 +290,12 @@ class SettingsActivity : Activity() {
             Row(
                 "后台锁定 / 内存清理白名单",
                 buildString {
-                    append("自启动只管「开机后能不能自己起来」；划掉最近任务卡片后是否继续计时，\n")
-                    append("还要把 LXstats 加进后台锁定 / 内存清理白名单。\n\n")
+                    append("自启动影响后台启动许可，但不等于免于清理。\n")
+                    append("划掉界面本不应主动停止计时；厂商仍可能清理整个应用。\n\n")
                     append("已识别：").append(info.brand).append('\n')
-                    if (info.noNeed) {
-                        append("原生系统一般不需要；若仍被杀，请在最近任务里长按本 App 卡片选「锁定」。")
-                    } else {
-                        append("点下面按钮进 ").append(info.page).append("，找到 LXstats，\n")
-                        append("开启「允许后台高耗电 / 后台锁定」，并允许关联启动与后台活动。")
-                    }
+                    append("请在应用详情 / 电池设置中确认允许后台运行；部分机型另有清理白名单。\n")
+                    append("最近任务锁定只作为清理行为的对照测试，不是「划掉后继续记录」已经通过。\n")
+                    append("具体名称以系统实际界面为准，应用无法读取厂商开关。")
                 },
                 null,
                 "需确认",
@@ -309,7 +307,7 @@ class SettingsActivity : Activity() {
             ),
             Row(
                 "服务守护 / 立即重连",
-                "独立前台计时服务；点击后请求启动/重绑，并等待新心跳验证，不切换权限。系统冻结或强制停止期间会漏记。",
+                "独立前台计时服务；点击后请求启动/重绑，并等待新心跳验证，不切换权限。媒体可访问不等于正在计时，请看首页有效计时。系统冻结或强制停止期间会漏记。",
                 if (reconnecting) null else ServiceReconnect.isAlive(this),
                 if (reconnecting) "处理中" else null,
                 false,
@@ -321,7 +319,20 @@ class SettingsActivity : Activity() {
                 true
             ),
             Row(
-                "应用详情", "权限、通知、存储、强制停止都在这里。计数异常时可强制停止后重开。",
+                "后台诊断记录",
+                "保留最近 100 条服务、媒体连接和恢复事件，不记录通知正文。\n" +
+                    "划掉后仍漏记：回首页查看最近心跳与有效计时，导出 diagnostics.csv。\n" +
+                    "系统退出原因只是线索，不等于确认了厂商清理。",
+                null, "本地保存", false, "查看最近事件  →",
+                {
+                    val text = try { StatsDb(this).use { it.diagnosticText(20) }.ifBlank { "暂无事件" } }
+                    catch (_: Exception) { "诊断读取失败" }
+                    android.app.AlertDialog.Builder(this).setTitle("最近后台事件")
+                        .setMessage(text).setPositiveButton("关闭", null).show()
+                }
+            ),
+            Row(
+                "应用详情", "权限、通知、存储、强制停止都在这里。发生漏记请先导出诊断；强制停止会中断记录。",
                 null, null, false, "前往系统设置  →",
                 { open(appDetails()) }
             )

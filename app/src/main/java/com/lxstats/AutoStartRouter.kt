@@ -148,8 +148,10 @@ object AutoStartRouter {
         if (VIVO || has(b, "vivo", "iqoo", "originos", "funtouch")) {
             return RomInfo(
                 "vivo / iQOO（OriginOS · FuntouchOS）", "自启动管理",
-                "设置 → 应用与权限 / 应用管理 → 权限管理 → 自启动 → 允许「LXstats」自启动与关联启动。\n" +
-                    "iQOO 也可能在「i管家 → 权限管理 → 自启动」。",
+                "设置 / i管家中查找「自启动」并允许 LXstats；如提供关联启动，也请允许。\n" +
+                    "另在电池 / 应用耗电管理中查找「后台耗电管理」「允许后台高耗电」或等效的允许后台运行选项。\n" +
+                    "OriginOS 7（如 iQOO 15）的名称与入口以实际界面为准；自启动不等于划掉后不清理。\n" +
+                    "先单独划掉 LXstats、保持 LX Music 播放测试。最近任务锁定只能作为对照，不能代替划掉验收。",
                 listOfNotNull(
                     c("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
                     c("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"),

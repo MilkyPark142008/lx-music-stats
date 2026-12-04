@@ -8,14 +8,17 @@ import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
 
 /** 最佳努力恢复：不补回被用户撤销的授权，不 toggle 系统服务。 */
 object KeepAlive {
     const val ACTION_PULSE = "com.lxstats.PULSE"
+    const val EXTRA_FOLLOW_UPS = "follow_ups"
     private const val PERIOD_MS = 15 * 60 * 1000L
 
-    private fun pending(c: Context, request: Int): PendingIntent = PendingIntent.getBroadcast(
-        c, request, Intent(c, BootReceiver::class.java).setAction(ACTION_PULSE),
+    private fun pending(c: Context, request: Int, followUps: Int = 0): PendingIntent = PendingIntent.getBroadcast(
+        c, request, Intent(c, BootReceiver::class.java).setAction(ACTION_PULSE)
+            .putExtra(EXTRA_FOLLOW_UPS, followUps.coerceIn(0, 2)),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
     private fun alarm(c: Context) = c.getSystemService(AlarmManager::class.java)
@@ -34,12 +37,12 @@ object KeepAlive {
         } catch (e: Exception) { Log.w("LXstats", "登记守护闹钟失败", e) }
     }
 
-    // 非精确闹钟不是立即恢复承诺；给正常绑定留出时间。
-    fun wakeSoon(c: Context) {
+    // 非精确闹钟可能延迟，不能豁免 Android 后台启动限制；每次事件最多附加两次复查。
+    fun wakeSoon(c: Context, delayMs: Long = 30_000L, followUps: Int = 2) {
         if (!listenerGranted(c)) { cancel(c); return }
         try {
             alarm(c).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + 30_000L, pending(c, 4202))
+                SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1000L), pending(c, 4202, followUps))
         } catch (e: Exception) { Log.w("LXstats", "登记恢复闹钟失败", e) }
     }
 
@@ -49,24 +52,38 @@ object KeepAlive {
 
     fun ready(live: LiveRow?): Boolean = running(live) && live?.connected == true
 
-    /** 文件锁和尝试时间跨进程共享，避免首页、广播与 :guard 同时恢复。 */
-    fun pulse(c: Context, force: Boolean = false) {
+    /** 文件锁和尝试时间跨进程共享；节流不会吞掉短期复查机会。 */
+    fun pulse(c: Context, force: Boolean = false, source: String = "heartbeat", followUps: Int = 0) {
         val app = c.applicationContext
         if (!listenerGranted(app)) { cancel(app); return }
-        schedule(app)
+        // 检查本身不重排周期闹钟；否则 :guard 每 15 秒 pulse 会把它无限推迟。
+        // 周期登记由界面/服务连接/广播生命周期入口负责。
         try {
             RandomAccessFile(File(app.filesDir, "recovery.lock"), "rw").use { file ->
-                val lock = file.channel.tryLock() ?: return
+                val lock = try { file.channel.tryLock() }
+                catch (_: OverlappingFileLockException) { null } // 同进程重入也视为锁忙，保留有限复查。
+                if (lock == null) {
+                    if (followUps > 0) wakeSoon(app, RecoveryPolicy.RETRY_MS, followUps - 1)
+                    return
+                }
                 try {
                     val live = StatsDb(app).use { it.readLive() }
                     if (!force && ready(live)) return
                     val now = System.currentTimeMillis()
                     val lastAttempt = if (file.length() >= 8L) { file.seek(0); file.readLong() } else 0L
-                    if (!force && !RecoveryPolicy.retryAllowed(lastAttempt, now)) return
+                    val delay = RecoveryPolicy.retryDelay(lastAttempt, now)
+                    if (!force && delay > 0L) {
+                        if (followUps > 0) wakeSoon(app, delay + 1000L, followUps - 1)
+                        return
+                    }
                     file.seek(0)
                     file.writeLong(now)
-                    if (!running(live)) RecorderService.ensureStarted(app)
-                    SecureToggle.rebindListener(app)
+                    val start = if (!running(live)) RecorderService.ensureStarted(app) else null
+                    val rebound = SecureToggle.rebindListener(app)
+                    val startText = when (start) { true -> "已接受"; false -> "被拒绝"; null -> "服务已有心跳" }
+                    ServiceDiagnostics.record(app, "RECOVERY_REQUEST",
+                        "$source：启动请求=$startText，重绑请求=$rebound；请求接受不代表恢复成功")
+                    if (followUps > 0) wakeSoon(app, RecoveryPolicy.RETRY_MS + 1000L, followUps - 1)
                 } finally { lock.release() }
             }
         } catch (e: Exception) { Log.w("LXstats", "后台恢复检查失败", e) }
