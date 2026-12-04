@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.Closeable
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,7 +30,9 @@ data class LiveRow(
     val speed: Float, val debug: String, val writtenAt: Long = System.currentTimeMillis()
 )
 
-class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 4) {
+// 旧 Android 的 SQLiteOpenHelper 只有 close() 方法，并未实现 AutoCloseable。
+// 显式实现 Java Closeable，使 Kotlin use 在 minSdk 26 及以上都能安全关闭资源。
+class StatsDb(ctx: Context) : SQLiteOpenHelper(ctx.applicationContext, "lxstats.db", null, 4), Closeable {
 
     private val appCtx = ctx.applicationContext
 

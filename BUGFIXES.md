@@ -34,6 +34,30 @@
 
 本次遵循用户要求：**没有执行本地 Gradle、APK 构建或安装测试**。文件预检（XML、Kotlin 普通字符串、迁移 SQL）、Git 空白差异检查可在本地执行；它们不等于编译成功或真机验证。
 
+## 构建诊断补充：旧 Android 的资源关闭接口
+
+下载目录的 `build-diagnostics.zip` 显示这次 Kotlin 编译完成，但
+`:app:testDebugUnitTest` 失败：34 个测试执行，30 个通过，4 个失败。
+4 个失败均属于 `RecordingStoreTest`，在 `StatsDb(...).use { ... }` 处抛出同一异常：
+
+```text
+java.lang.ClassCastException: class com.lxstats.StatsDb cannot be cast to class java.lang.AutoCloseable
+```
+
+根因：使用 compileSdk 34 编译时，Kotlin 可以通过新 SDK 的
+`SQLiteOpenHelper` 父类选择 `AutoCloseable.use`；但测试指定 Android 28，
+旧版 `SQLiteOpenHelper` 只有 `close()` 方法，不实现该接口，运行时强制转换失败。
+同样的用法也存在于后台恢复、服务诊断及 CSV 导出中，因此需要修复生产类，
+不能通过删除测试、提高测试 SDK 或忽略失败来绕开。
+
+修复：`StatsDb` 显式实现 `java.io.Closeable`，沿用父类的 `close()` 方法。
+`Closeable` 兼容项目的 minSdk 26，并提供稳定的 Kotlin `use` 资源关闭接口。
+数据库版本、表结构和统计数据不变。
+
+回归：数据库测试覆盖 SDK 26 和 28，新增资源关闭及重新打开数据库的检查。
+本地只做文件预检和差异检查；修复后是否全部通过仍需重新推送到 GitHub Actions 验证。
+这份 ZIP 没有完成的 Lint 报告，不能据此认定 Lint 已通过。
+
 ## 仍需真机验证 / 平台限制
 
 - Android 12+ 后台启动限制、Android 14 specialUse 前台服务以及不同 ROM 省电行为仍需设备实测。

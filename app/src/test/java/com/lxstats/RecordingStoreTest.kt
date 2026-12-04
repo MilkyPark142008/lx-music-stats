@@ -11,7 +11,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28], manifest = Config.NONE)
+@Config(sdk = [26, 28], manifest = Config.NONE)
 class RecordingStoreTest {
     private lateinit var context: Context
 
@@ -20,6 +20,17 @@ class RecordingStoreTest {
         context.deleteDatabase("lxstats.db")
     }
     @After fun clean() { context.deleteDatabase("lxstats.db") }
+
+    @Test fun helperUseClosesDatabaseOnSupportedOldAndroid() {
+        val helper = StatsDb(context)
+        // 明确走 Closeable.use，不能只依赖 compileSdk 中父类的新接口。
+        val resource: java.io.Closeable = helper
+        val database = helper.writableDatabase
+        resource.use { assertTrue(database.isOpen) }
+        assertFalse(database.isOpen)
+        // 关闭后可以重新打开同一数据库，不修改或删除已有数据。
+        StatsDb(context).use { reopened -> assertEquals(0L, reopened.totalMs()) }
+    }
 
     @Test fun everyCheckpointCommitsSummaryAndEventTogether() {
         RecordingStore(context).use { store ->
