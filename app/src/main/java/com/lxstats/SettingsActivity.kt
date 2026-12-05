@@ -314,7 +314,8 @@ class SettingsActivity : Activity() {
             ),
             Row(
                 "常驻通知 / 状态监控",
-                "独立前台监控每 15 秒检查计时服务，失联时节流请求恢复。\n" +
+                "独立前台监控每 15 秒检查并单向绑定计时服务，失联时节流请求恢复。\n" +
+                    "当前版本：${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}；计时绑定：${if (ServiceHealth.online(this, ServiceHealth.STATUS_BINDING)) "已连接" else "未确认"}。\n" +
                     "开关：${if (ServiceHealth.persistentNotificationEnabled(this)) "开启" else "关闭"}；监控：${if (ServiceHealth.online(this, ServiceHealth.STATUS)) "心跳在线" else "无新心跳"}。\n" +
                     "默认开启；关闭只停止额外状态监控，不隐藏计时服务必需的前台通知。\n" +
                     "通知本身不保证保活；后台检查不持有额外唤醒锁，系统仍可能延迟或冻结。",
@@ -335,7 +336,8 @@ class SettingsActivity : Activity() {
             ),
             Row(
                 "无障碍守护（后台锚点）",
-                "可选恢复入口，不读屏、不点击，只检查心跳。\n" +
+                "可选恢复入口，不读屏、不点击，检查心跳并单向绑定计时服务。\n" +
+                    "计时绑定：${if (ServiceHealth.online(this, ServiceHealth.GUARD_BINDING)) "已连接" else "未确认"}。\n" +
                     "当前：${ServiceHealth.guardLabel(this)}。\n" +
                     "无通用公开重绑接口，失联请在系统无障碍设置确认。\n" +
                     "不能绕过强制停止；你关闭后后台不会自动补回。",
@@ -407,8 +409,10 @@ class SettingsActivity : Activity() {
                     "系统退出原因只是线索，不等于确认了厂商清理。",
                 null, "本地保存", false, "查看最近事件  →",
                 {
-                    val text = try { StatsDb(this).use { it.diagnosticText(20) }.ifBlank { "暂无事件" } }
-                    catch (_: Exception) { "诊断读取失败" }
+                    val text = try {
+                        ServiceDiagnostics.snapshot(this) + "\n\n最近后台事件：\n" +
+                            StatsDb(this).use { it.diagnosticText(20) }.ifBlank { "暂无事件" }
+                    } catch (_: Exception) { "诊断读取失败" }
                     android.app.AlertDialog.Builder(this).setTitle("最近后台事件")
                         .setMessage(text).setPositiveButton("关闭", null).show()
                 }

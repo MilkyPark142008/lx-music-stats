@@ -15,6 +15,7 @@ object ServiceReconnect {
         val app = c.applicationContext
         val log = StringBuilder()
         fun p(text: String) { log.append(text).append('\n'); progress(log.toString()) }
+        p(ServiceDiagnostics.snapshot(app))
         p("① 通知使用权：" + if (SecureToggle.isListenerEnabled(app)) "已授权" else "未授权")
         if (!SecureToggle.isListenerEnabled(app)) {
             p("请先在系统「通知使用权」中开启 LXstats；恢复不会自动补回被关闭的权限。")
@@ -48,6 +49,7 @@ object ServiceReconnect {
             ok = KeepAlive.ready(live) && live != null &&
                 live.tickAt > sameBootBefore && live.tickAt >= requestedAt
         }
+        p("绑定状态：监控=${ServiceHealth.online(app, ServiceHealth.STATUS_BINDING)}，守护=${ServiceHealth.online(app, ServiceHealth.GUARD_BINDING)}；绑定不等于正在计时。")
         p(if (ok) "✅ 已确认新心跳，媒体访问可用（不等于已经累计播放时间）。" else "⚠️ 没有确认恢复成功。")
         val history = StatsDb(app).use { it.diagnosticText(6) }
         if (history.isNotBlank()) p("最近后台事件（历史）：\n$history")

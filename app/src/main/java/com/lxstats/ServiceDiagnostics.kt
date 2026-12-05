@@ -10,9 +10,32 @@ import java.util.Locale
 
 /** 少量持久化生命周期事件。系统直接杀进程不一定给 onDestroy，不能仅依赖结束回调。 */
 object ServiceDiagnostics {
+    fun failure(c: Context, kind: String, detail: String, error: Exception) {
+        val text = "$detail：${error.javaClass.simpleName}: ${error.message.orEmpty().take(300)}"
+        android.util.Log.w("LXstats", text, error)
+        // 主线程/系统连接回调不要等数据库写锁；不把错误只丢在 logcat。
+        Thread { record(c.applicationContext, kind, text) }.start()
+    }
+
     fun record(c: Context, kind: String, detail: String) {
         try { StatsDb(c.applicationContext).use { it.recordDiagnostic(kind, detail) } }
         catch (e: Exception) { android.util.Log.w("LXstats", "保存诊断失败", e) }
+    }
+
+    fun snapshot(c: Context): String = buildString {
+        append("LXstats ${BuildConfig.VERSION_NAME} / ${BuildConfig.VERSION_CODE}")
+        append("\n系统：${Build.MANUFACTURER} ${Build.MODEL} / API ${Build.VERSION.SDK_INT}")
+        append("\n通知使用权：${KeepAlive.listenerGranted(c)}")
+        val ignored = try { c.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) }
+            catch (_: Exception) { false }
+        append("\n电池优化白名单：$ignored（不代表厂商自启动已开启）")
+        val manager = c.getSystemService(android.app.NotificationManager::class.java)
+        append("\n允许通知：${manager.areNotificationsEnabled()}")
+        append("\n通知渠道重要性：计时=${manager.getNotificationChannel(StatsConfig.CHANNEL_ID)?.importance}，监控=${manager.getNotificationChannel(StatusService.CHANNEL_ID)?.importance}")
+        append("\n状态监控开关：${ServiceHealth.persistentNotificationEnabled(c)}，心跳：${ServiceHealth.online(c, ServiceHealth.STATUS)}")
+        append("\n${ServiceHealth.guardLabel(c)}")
+        append("\n计时绑定：监控=${ServiceHealth.online(c, ServiceHealth.STATUS_BINDING)}，守护=${ServiceHealth.online(c, ServiceHealth.GUARD_BINDING)}")
+        append("\n绑定/授权均不等于有效计时，强制停止或整个应用被冻结无法保证恢复。")
     }
 
     fun collectPreviousExit(c: Context) {

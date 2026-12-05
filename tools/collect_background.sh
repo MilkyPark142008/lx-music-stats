@@ -17,13 +17,20 @@ done
 printf '\n== Uptime ==\n'
 cat /proc/uptime
 printf '\n== Relevant processes (absence may mean killed or not started) ==\n'
-ps -A | grep -E 'com\.lxstats(:stats|:guard)?([[:space:]]|$)|cn\.toside\.music' || echo 'No matching process; ps output may be restricted'
+ps -A | grep -E 'com\.lxstats(:stats|:guard|:status)?([[:space:]]|$)|cn\.toside\.music' || echo 'No matching process; ps output may be restricted'
 printf '\n== LXstats services (foreground/lifecycle) ==\n'
 dumpsys activity services com.lxstats 2>&1
 printf '\n== LXstats process exit history (may predate this test) ==\n'
 dumpsys activity exit-info com.lxstats 2>&1
 printf '\n== LXstats package version / stopped state ==\n'
 dumpsys package com.lxstats 2>&1 | grep -E 'versionCode=|versionName=|User [0-9]+:|stopped=|not found|Unable|Permission Denial' || echo 'No matching package fields'
+printf '\n== LXstats granted components / battery (only this app) ==\n'
+for key in enabled_notification_listeners enabled_accessibility_services; do
+    printf '%s: ' "$key"
+    settings get secure "$key" 2>&1 | tr ':' '\n' | grep -F 'com.lxstats/' || echo 'not present / cannot read'
+done
+printf 'accessibility_enabled='; settings get secure accessibility_enabled 2>&1
+dumpsys deviceidle whitelist 2>&1 | grep -F 'com.lxstats' || echo 'LXstats battery whitelist not found / cannot read'
 printf '\n== LXstats alarm references (not a full system alarm dump) ==\n'
 dumpsys alarm 2>&1 | grep -F 'com.lxstats' || echo 'No matching alarm references; may be restricted'
 printf '\n== LXstats app operations ==\n'

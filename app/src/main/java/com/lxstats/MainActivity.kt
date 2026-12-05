@@ -136,12 +136,15 @@ class MainActivity : Activity() {
         val timeFormat = java.text.SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
         fun stamp(at: Long) = if (at > 0L) timeFormat.format(java.util.Date(at)) else "暂无"
         findViewById<TextView>(R.id.tv_debug).text = buildString {
-            append("当前：").append(status.label)
+            append("LXstats ").append(BuildConfig.VERSION_NAME).append(" / ").append(BuildConfig.VERSION_CODE)
+            append("\n当前：").append(status.label)
             append("\n最近心跳：").append(stamp(live?.writtenAt ?: 0L))
             append("\n最近有效计时：").append(stamp(live?.countedAt ?: 0L))
             append("\n常驻状态监控：").append(if (!ServiceHealth.persistentNotificationEnabled(this@MainActivity)) "已关闭" else
                 if (ServiceHealth.online(this@MainActivity, ServiceHealth.STATUS)) "心跳在线" else "等待新心跳 / 已失联")
             append("\n").append(ServiceHealth.guardLabel(this@MainActivity))
+            append("\n计时绑定：状态监控=").append(if (ServiceHealth.online(this@MainActivity, ServiceHealth.STATUS_BINDING)) "连接中" else "未确认")
+            append("，无障碍=").append(if (ServiceHealth.online(this@MainActivity, ServiceHealth.GUARD_BINDING)) "连接中" else "未确认")
             if (!svcAlive) append("\n请确认通知使用权与后台策略，或到设置点立即重连。")
             if (live?.debug?.isNotBlank() == true) append("\n").append(live.debug)
             if (diagnosticsText.isNotBlank()) append("\n\n最近后台事件（历史，不代表当前异常）：\n").append(diagnosticsText)

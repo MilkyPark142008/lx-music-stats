@@ -9,14 +9,21 @@ import android.view.accessibility.AccessibilityEvent
 class GuardAccessibilityService : AccessibilityService() {
     private var thread: HandlerThread? = null
     private var worker: Handler? = null
+    private var recorderBinding: RecorderBinding? = null
     @Volatile private var running = false
 
     private val check = object : Runnable {
         override fun run() {
             if (!running) return
-            ServiceHealth.beat(this@GuardAccessibilityService, ServiceHealth.GUARD, true)
-            KeepAlive.pulse(this@GuardAccessibilityService, source = "guard-heartbeat")
-            if (running) worker?.postDelayed(this, ServiceHealth.CHECK_MS)
+            try {
+                val enabled = SecureToggle.isAccessibilityEnabled(this@GuardAccessibilityService)
+                recorderBinding?.maintain(enabled)
+                if (enabled) {
+                    ServiceHealth.beat(this@GuardAccessibilityService, ServiceHealth.GUARD, true)
+                    KeepAlive.pulse(this@GuardAccessibilityService, source = "guard-heartbeat")
+                }
+            } catch (e: Exception) { android.util.Log.w("LXstats", "守护检查失败，下次继续", e) }
+            finally { if (running) worker?.postDelayed(this, ServiceHealth.CHECK_MS) }
         }
     }
 
@@ -25,6 +32,8 @@ class GuardAccessibilityService : AccessibilityService() {
         if (running) return
         KeepAlive.schedule(this)
         running = true
+        recorderBinding = RecorderBinding(this, "guard")
+        recorderBinding?.maintain(true)
         val t = HandlerThread("lxstats-guard").apply { start() }
         thread = t
         val handler = Handler(t.looper)
@@ -43,6 +52,8 @@ class GuardAccessibilityService : AccessibilityService() {
     private fun stopGuard() {
         if (!running && worker == null) return
         running = false
+        recorderBinding?.close()
+        recorderBinding = null
         worker?.removeCallbacksAndMessages(null)
         worker?.post {
             ServiceHealth.beat(this, ServiceHealth.GUARD, false)

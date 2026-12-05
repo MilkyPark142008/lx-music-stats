@@ -50,6 +50,8 @@ data class ServiceHeartbeat(val tickAt: Long, val writtenAt: Long, val online: B
 object ServiceHealth {
     const val GUARD = "guard"
     const val STATUS = "status"
+    const val STATUS_BINDING = "binding-status"
+    const val GUARD_BINDING = "binding-guard"
     const val CHECK_MS = 15_000L
     const val STALE_MS = 45_000L
 

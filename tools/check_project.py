@@ -19,6 +19,8 @@ def check():
         "app/src/main/java/com/lxstats/ServiceHealth.kt",
         "app/src/main/java/com/lxstats/StatusService.kt",
         "app/src/main/java/com/lxstats/StatsTileService.kt",
+        "app/src/main/java/com/lxstats/RecorderBinding.kt",
+        "app/src/test/java/com/lxstats/RecorderBindingTest.kt",
         "app/src/test/java/com/lxstats/ServiceHealthTest.kt",
         "app/src/test/java/com/lxstats/KeepAliveAlarmTest.kt",
         "tools/collect_background.sh",
@@ -96,6 +98,18 @@ def check():
     assert "setOngoing(true)" in status_source and "KeepAlive.pulse" in status_source
     assert "WakeLock" not in status_source and "RecordingStore" not in status_source
     assert "statusMissing" in pulse and "StatusService.ensureStarted(app)" in pulse
+    binding_source = (ROOT / "app/src/main/java/com/lxstats/RecorderBinding.kt").read_text()
+    assert "Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT" in binding_source
+    assert "onBindingDied" in binding_source and "onNullBinding" in binding_source
+    assert "recorderBinding.close()" in status_source
+    guard_source = (ROOT / "app/src/main/java/com/lxstats/GuardAccessibilityService.kt").read_text()
+    assert 'RecorderBinding(this, "guard")' in guard_source and "recorderBinding?.close()" in guard_source
+    safe_tick = recorder.split("private fun safeTick()", 1)[1].split("private fun tick()", 1)[0]
+    assert "KeepAlive.pulse" not in safe_tick and "ServiceHealth.online" not in safe_tick
+    assert 'HandlerThread("lxstats-recorder-health")' in recorder
+    assert "healthWorker?.removeCallbacksAndMessages(null)" in recorder
+    assert "serviceBinder else null" in recorder
+    assert "STATUS_START_REJECTED" in status_source and "STATUS_FOREGROUND_FAILED" in status_source
     health_source = (ROOT / "app/src/main/java/com/lxstats/ServiceHealth.kt").read_text()
     for sql in re.findall(r'db.execSQL\("(CREATE TABLE[^"\n]+)"\)', health_source):
         con.execute(sql)

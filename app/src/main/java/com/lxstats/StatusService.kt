@@ -18,6 +18,7 @@ import android.util.Log
 class StatusService : Service() {
     private var thread: HandlerThread? = null
     private var worker: Handler? = null
+    private val recorderBinding by lazy { RecorderBinding(this, "status") }
     private var foreground = false
     @Volatile private var stopping = false
     private var lastText = ""
@@ -33,7 +34,7 @@ class StatusService : Service() {
                 context.startForegroundService(Intent(context, StatusService::class.java))
                 true // 请求接受不代表已在线。
             } catch (e: Exception) {
-                Log.w("LXstats", "状态保活服务启动被系统拒绝", e)
+                ServiceDiagnostics.failure(context, "STATUS_START_REJECTED", "状态前台服务启动被拒绝，需检查后台启动/电池策略", e)
                 false
             }
         }
@@ -57,11 +58,13 @@ class StatusService : Service() {
                     stopSelf()
                     return
                 }
+                recorderBinding.maintain(true)
                 ServiceHealth.beat(this@StatusService, ServiceHealth.STATUS, true)
                 KeepAlive.pulse(this@StatusService, source = "status-heartbeat")
                 val live = StatsDb(this@StatusService).use { it.readLive() }
                 val status = RecordingStatus.resolve(live, KeepAlive.running(live), System.currentTimeMillis()).label
-                val text = "$status · ${ServiceHealth.guardLabel(this@StatusService)}"
+                val binding = if (ServiceHealth.online(this@StatusService, ServiceHealth.STATUS_BINDING)) "计时绑定已连接" else "计时绑定未确认"
+                val text = "$status · $binding · ${ServiceHealth.guardLabel(this@StatusService)}"
                 if (text != lastText) {
                     ServiceDiagnostics.record(this@StatusService, "HEALTH_STATE", text)
                     updateNotification(text)
@@ -85,7 +88,7 @@ class StatusService : Service() {
             else startForeground(NOTIFICATION_ID, notification)
             foreground = true
         } catch (e: Exception) {
-            Log.e("LXstats", "状态服务前台提升失败", e)
+            ServiceDiagnostics.failure(this, "STATUS_FOREGROUND_FAILED", "状态服务前台提升失败", e)
             stopSelf()
             return
         }
@@ -116,6 +119,7 @@ class StatusService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        recorderBinding.close()
         worker?.removeCallbacksAndMessages(null)
         worker?.post {
             ServiceHealth.beat(this, ServiceHealth.STATUS, false)

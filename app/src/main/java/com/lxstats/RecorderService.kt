@@ -28,6 +28,9 @@ import java.util.Locale
 class RecorderService : Service() {
     private lateinit var thread: HandlerThread
     private lateinit var worker: Handler
+    private var healthThread: HandlerThread? = null
+    private var healthWorker: Handler? = null
+    private val serviceBinder = android.os.Binder()
     private lateinit var db: StatsDb
     private lateinit var store: RecordingStore
     private lateinit var sessions: MediaSessionManager
@@ -50,7 +53,6 @@ class RecorderService : Service() {
     private var stopReason = "计时服务已停止；请检查通知使用权或等待系统恢复"
     private var foregroundError = ""
     private var countedAt = 0L
-    private var lastHealthCheckAt = 0L
     private var lastMediaRecoveryAt = 0L
     private var lastPublishedStatus = ""
     private var lastNotificationText = ""
@@ -64,9 +66,7 @@ class RecorderService : Service() {
                 context.startForegroundService(Intent(context, RecorderService::class.java))
                 true
             } catch (e: Exception) {
-                Log.w("LXstats", "计时服务启动被系统拒绝", e)
-                val app = context.applicationContext
-                Thread { ServiceDiagnostics.record(app, "START_REJECTED", "前台服务启动被拒绝：${e.javaClass.simpleName}；后台启动请求不保证被系统允许") }.start()
+                ServiceDiagnostics.failure(context, "START_REJECTED", "计时前台服务启动被拒绝，绑定/心跳仍需核验", e)
                 false
             }
         }
@@ -84,8 +84,19 @@ class RecorderService : Service() {
     private val ticker = object : Runnable {
         override fun run() {
             if (stopping) return
-            safeTick()
-            worker.postDelayed(this, StatsConfig.TICK_MS)
+            try { safeTick() }
+            finally { if (!stopping) worker.postDelayed(this, StatsConfig.TICK_MS) }
+        }
+    }
+
+    private val healthCheck = object : Runnable {
+        override fun run() {
+            if (stopping || foregroundError.isNotBlank()) return
+            try {
+                // 独立线程：状态库/文件锁/启动请求不再占用每秒采样线程。
+                KeepAlive.pulse(this@RecorderService, source = "recorder-health-check")
+            } catch (e: Exception) { Log.w("LXstats", "引擎健康检查失败，下次继续", e) }
+            finally { if (!stopping) healthWorker?.postDelayed(this, ServiceHealth.CHECK_MS) }
         }
     }
 
@@ -101,19 +112,31 @@ class RecorderService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:recording")
             .apply { setReferenceCounted(false) }
         worker.post {
-            val previous = db.readLive()
-            countedAt = previous?.countedAt ?: 0L
-            recoveringFromGap = previous != null
-            if (recoveringFromGap) {
-                diagnostic("RECORDING_GAP", "计时服务重新创建；上次心跳=${previous?.writtenAt}，有效计时=$countedAt。无法核实两次服务之间的间隔，不补记。")
-                ServiceDiagnostics.collectPreviousExit(this)
+            try {
+                val previous = db.readLive()
+                countedAt = previous?.countedAt ?: 0L
+                recoveringFromGap = previous != null
+                if (recoveringFromGap) {
+                    diagnostic("RECORDING_GAP", "计时服务重新创建；上次心跳=${previous?.writtenAt}，有效计时=$countedAt。无法核实两次服务之间的间隔，不补记。")
+                    ServiceDiagnostics.collectPreviousExit(this)
+                }
+                diagnostic("SERVICE_CREATED", "独立计时服务启动，pid=${android.os.Process.myPid()}；前台提升=${foregroundError.isBlank()}")
+                try { session = store.restore() } catch (e: Exception) { Log.w("LXstats", "恢复会话失败", e) }
+                if (foregroundError.isNotBlank()) publish(false, "SERVICE_STOPPED", 0L, -1L, 0f, foregroundError)
+            } catch (e: Exception) { Log.e("LXstats", "初始化诊断失败，计时仍继续尝试", e) }
+            finally {
+                if (!stopping && foregroundError.isBlank()) {
+                    worker.removeCallbacks(ticker)
+                    worker.post(ticker)
+                }
             }
-            diagnostic("SERVICE_CREATED", "独立计时服务启动，pid=${android.os.Process.myPid()}；前台提升=${foregroundError.isBlank()}")
-            try { session = store.restore() } catch (e: Exception) { Log.w("LXstats", "恢复会话失败", e) }
-            if (foregroundError.isBlank()) worker.post(ticker)
-            else publish(false, "SERVICE_STOPPED", 0L, -1L, 0f, foregroundError)
         }
         KeepAlive.schedule(this)
+        if (foregroundError.isBlank()) {
+            healthThread = HandlerThread("lxstats-recorder-health").apply { start() }
+            healthWorker = Handler(healthThread!!.looper)
+            healthWorker?.postDelayed(healthCheck, ServiceHealth.CHECK_MS)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -123,12 +146,15 @@ class RecorderService : Service() {
         }
         worker.post {
             if (intent == null) diagnostic("STICKY_RESTART", "系统重新创建 sticky 服务，不补记停机间隔")
-            safeTick()
+            // 重送命令修复 ticker 掉队，并去重，不能启动多条采样循环。
+            worker.removeCallbacks(ticker)
+            worker.post(ticker)
         }
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder? =
+        if (foregroundError.isBlank() && !stopping && SecureToggle.isListenerEnabled(this)) serviceBinder else null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // 只移除界面任务不应停止 started service；先登记兜底，回调不保证在强杀前完成。
@@ -142,6 +168,8 @@ class RecorderService : Service() {
 
     override fun onDestroy() {
         stopping = true
+        healthWorker?.removeCallbacksAndMessages(null)
+        healthThread?.quitSafely()
         worker.post {
             worker.removeCallbacksAndMessages(null)
             detachController()
@@ -183,7 +211,7 @@ class RecorderService : Service() {
             else startForeground(StatsConfig.FG_NOTIFICATION_ID, notification)
         } catch (e: Exception) {
             foregroundError = "前台通知启动失败：${e.javaClass.simpleName}，后台可靠性受影响"
-            Log.e("LXstats", foregroundError, e)
+            ServiceDiagnostics.failure(this, "RECORDER_FOREGROUND_FAILED", foregroundError, e)
             // 没有成功提升前台的 started service 必须停止，避免五秒后系统强制崩溃。
             stopSelf()
         }
@@ -196,13 +224,6 @@ class RecorderService : Service() {
 
     private fun safeTick() {
         if (stopping || foregroundError.isNotBlank()) return
-        val now = SystemClock.elapsedRealtime()
-        if (lastHealthCheckAt == 0L || now - lastHealthCheckAt >= ServiceHealth.CHECK_MS) {
-            lastHealthCheckAt = now
-            // 状态监控被回收时，由计时引擎走同一文件锁/冷却策略尝试恢复。
-            if (ServiceHealth.persistentNotificationEnabled(this) && !ServiceHealth.online(this, ServiceHealth.STATUS))
-                KeepAlive.pulse(this, source = "recorder-status-check")
-        }
         try { tick() } catch (e: Exception) {
             try { releaseWakeLock() } catch (_: Exception) { }
             lastTick = 0L
@@ -368,7 +389,7 @@ class RecorderService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (lastMediaRecoveryAt > 0L && now - lastMediaRecoveryAt < RecoveryPolicy.RETRY_MS) return
         lastMediaRecoveryAt = now
-        KeepAlive.pulse(this, source = "recorder-media-unavailable")
+        healthWorker?.post { KeepAlive.pulse(this, source = "recorder-media-unavailable") }
     }
 
     private fun publish(connected: Boolean, state: String, duration: Long, position: Long, speed: Float, debug: String) {
