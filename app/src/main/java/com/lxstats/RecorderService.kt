@@ -50,6 +50,7 @@ class RecorderService : Service() {
     private var stopReason = "计时服务已停止；请检查通知使用权或等待系统恢复"
     private var foregroundError = ""
     private var countedAt = 0L
+    private var lastHealthCheckAt = 0L
     private var lastMediaRecoveryAt = 0L
     private var lastPublishedStatus = ""
     private var lastNotificationText = ""
@@ -195,6 +196,13 @@ class RecorderService : Service() {
 
     private fun safeTick() {
         if (stopping || foregroundError.isNotBlank()) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastHealthCheckAt == 0L || now - lastHealthCheckAt >= ServiceHealth.CHECK_MS) {
+            lastHealthCheckAt = now
+            // 状态监控被回收时，由计时引擎走同一文件锁/冷却策略尝试恢复。
+            if (ServiceHealth.persistentNotificationEnabled(this) && !ServiceHealth.online(this, ServiceHealth.STATUS))
+                KeepAlive.pulse(this, source = "recorder-status-check")
+        }
         try { tick() } catch (e: Exception) {
             try { releaseWakeLock() } catch (_: Exception) { }
             lastTick = 0L

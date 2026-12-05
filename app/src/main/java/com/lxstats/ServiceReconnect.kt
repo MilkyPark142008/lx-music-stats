@@ -31,6 +31,9 @@ object ServiceReconnect {
         val sameBootBefore = before.takeIf { it <= requestedAt } ?: 0L
         p("② 启动前台计时服务：" + if (RecorderService.ensureStarted(app))
             "启动请求已接受（不代表已经运行）" else "被系统拒绝，请返回应用后重试")
+        p("常驻状态监控：" + if (!ServiceHealth.persistentNotificationEnabled(app)) "用户已关闭" else
+            if (StatusService.ensureStarted(app)) "已在线或启动请求已接受；以心跳为准" else "启动请求被拒绝")
+        p("可选无障碍：${ServiceHealth.guardLabel(app)}。无公开通用重绑接口，失联请在系统设置确认。")
         p("③ 请求系统重新绑定监听器：" + if (SecureToggle.rebindListener(app)) "已请求" else "请求失败")
         KeepAlive.schedule(app)
         p("④ 等待新心跳，最长 8 秒…")

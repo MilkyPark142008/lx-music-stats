@@ -16,6 +16,10 @@ def check():
         "app/src/main/java/com/lxstats/RecordingStore.kt",
         "app/src/main/java/com/lxstats/RecordingStatus.kt",
         "app/src/main/java/com/lxstats/ServiceDiagnostics.kt",
+        "app/src/main/java/com/lxstats/ServiceHealth.kt",
+        "app/src/main/java/com/lxstats/StatusService.kt",
+        "app/src/main/java/com/lxstats/StatsTileService.kt",
+        "app/src/test/java/com/lxstats/ServiceHealthTest.kt",
         "app/src/test/java/com/lxstats/KeepAliveAlarmTest.kt",
         "tools/collect_background.sh",
     ]
@@ -79,6 +83,26 @@ def check():
     assert "OverlappingFileLockException" in pulse, "Same-process lock contention must retain follow-up"
     receiver_source = (ROOT / "app/src/main/java/com/lxstats/BootReceiver.kt").read_text()
     assert "KeepAlive.schedule(app)" in receiver_source, "Alarm delivery must renew the periodic fallback"
+    # 保活组件注册和边界：状态服务与计时进程隔离，磁贴由系统绑定。
+    status_service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == ".StatusService")
+    assert status_service.get(ANDROID + "process") == ":status"
+    assert status_service.get(ANDROID + "stopWithTask") == "false"
+    assert status_service.get(ANDROID + "exported") == "false"
+    assert status_service.get(ANDROID + "foregroundServiceType") == "specialUse"
+    tile_service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == ".StatsTileService")
+    assert tile_service.get(ANDROID + "permission") == "android.permission.BIND_QUICK_SETTINGS_TILE"
+    status_source = (ROOT / "app/src/main/java/com/lxstats/StatusService.kt").read_text()
+    assert "ServiceHealth.CHECK_MS" in status_source and "START_STICKY" in status_source
+    assert "setOngoing(true)" in status_source and "KeepAlive.pulse" in status_source
+    assert "WakeLock" not in status_source and "RecordingStore" not in status_source
+    assert "statusMissing" in pulse and "StatusService.ensureStarted(app)" in pulse
+    health_source = (ROOT / "app/src/main/java/com/lxstats/ServiceHealth.kt").read_text()
+    for sql in re.findall(r'db.execSQL\("(CREATE TABLE[^"\n]+)"\)', health_source):
+        con.execute(sql)
+    con.execute("INSERT INTO options VALUES('persistent_notification',0)")
+    con.execute("INSERT INTO heartbeat VALUES('guard',1000,2000,1)")
+    assert con.execute("SELECT value FROM options").fetchone() == (0,)
+    assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
     upgrade = source.split("override fun onUpgrade", 1)[1].split("private fun createDiagnosticsTable", 1)[0]
     assert not re.search(r'DROP\s+TABLE|DELETE\s+FROM', upgrade, re.I), "Upgrade must preserve recordings"
     con.close()

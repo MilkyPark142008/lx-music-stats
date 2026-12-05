@@ -26,6 +26,8 @@ class KeepAliveAlarmTest {
     @Before fun reset() {
         context = RuntimeEnvironment.getApplication()
         context.deleteDatabase("lxstats.db")
+        context.deleteDatabase("service_health.db")
+        ServiceHealthDb(context).use { it.setPersistentNotificationEnabled(false) }
         context.getFileStreamPath("recovery.lock").delete()
         manager = context.getSystemService(AlarmManager::class.java)
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", SecureToggle.NLS_SVC)
@@ -35,6 +37,7 @@ class KeepAliveAlarmTest {
     @After fun clean() {
         KeepAlive.cancel(context)
         context.deleteDatabase("lxstats.db")
+        context.deleteDatabase("service_health.db")
         context.getFileStreamPath("recovery.lock").delete()
         Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
     }
@@ -72,6 +75,36 @@ class KeepAliveAlarmTest {
                 assertEquals(1, shadowOf(alarm.operation!!).savedIntent.getIntExtra(KeepAlive.EXTRA_FOLLOW_UPS, -1))
             } finally { lock.release() }
         }
+    }
+
+    @Test fun healthyRecorderWithoutStatusHeartbeatRequestsOnlyStatusRecovery() {
+        ServiceHealthDb(context).use { it.setPersistentNotificationEnabled(true) }
+        StatsDb(context).use { db ->
+            db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
+                "pkg", 0L, -1L, 0f, "ready"))
+        }
+        KeepAlive.pulse(context, source = "status-missing")
+        StatsDb(context).use { db ->
+            val diagnostic = db.diagnosticRows().first { it.kind == "RECOVERY_REQUEST" }
+            assertTrue(diagnostic.detail.contains("状态监控启动="))
+            assertTrue(diagnostic.detail.contains("重绑请求=null"))
+            assertTrue(KeepAlive.ready(db.readLive()))
+            assertEquals(0L, db.totalMs())
+        }
+    }
+
+    @Test fun freshStatusAndRecorderDoNotGenerateRecoveryRequests() {
+        ServiceHealthDb(context).use {
+            it.setPersistentNotificationEnabled(true)
+            it.heartbeat(ServiceHealth.STATUS, true)
+        }
+        StatsDb(context).use { db ->
+            db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
+                "pkg", 0L, -1L, 0f, "ready"))
+        }
+        KeepAlive.pulse(context, source = "both-healthy")
+        StatsDb(context).use { assertTrue(it.diagnosticRows().isEmpty()) }
+        assertFalse(context.getFileStreamPath("recovery.lock").length() >= 8L)
     }
 
     @Test fun shortAlarmCarriesBoundedBudgetAndPermissionRevocationCancelsIt() {

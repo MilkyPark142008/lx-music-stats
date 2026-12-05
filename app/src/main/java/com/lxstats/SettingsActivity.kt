@@ -19,10 +19,23 @@ import android.widget.Toast
 
 class SettingsActivity : Activity() {
 
+    companion object {
+        const val EXTRA_RECONNECT = "com.lxstats.extra.RECONNECT"
+    }
+
     private lateinit var container: LinearLayout
     private lateinit var tvAuth: TextView
     private var autoStartIndex = 0
     private var authorizing = false
+    private val statusHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var observing = false
+    private val statusRefresh = object : Runnable {
+        override fun run() {
+            if (!observing || isFinishing || isDestroyed) return
+            if (!authorizing && !reconnecting) renderPermissionRows()
+            statusHandler.postDelayed(this, 5000L)
+        }
+    }
 
     // 「服务守护 / 立即重连」卡片的即时反馈状态。
     // 旧版点了没反应，就是因为没有任何可见反馈、且 pulse 被 stale 短路直接跳过。
@@ -63,6 +76,51 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refreshAuthSummary()
+        renderPermissionRows()
+        if (listenerGranted()) {
+            RecorderService.ensureStarted(this)
+            StatusService.ensureStarted(this)
+        }
+        observing = true
+        statusHandler.removeCallbacks(statusRefresh)
+        statusHandler.postDelayed(statusRefresh, 5000L)
+        if (intent.getBooleanExtra(EXTRA_RECONNECT, false)) {
+            intent.removeExtra(EXTRA_RECONNECT)
+            window.decorView.post { if (!isFinishing && !isDestroyed) reconnectNow() }
+        }
+    }
+
+    override fun onPause() {
+        observing = false
+        statusHandler.removeCallbacks(statusRefresh)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        statusHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
+    }
+
+    private fun togglePersistentNotification() {
+        val enabled = !ServiceHealth.persistentNotificationEnabled(this)
+        try {
+            ServiceHealthDb(this).use { it.setPersistentNotificationEnabled(enabled) }
+            val requested = if (enabled) StatusService.ensureStarted(this) else {
+                StatusService.stop(this)
+                false
+            }
+            ServiceDiagnostics.record(this, "PERSISTENT_NOTIFICATION", "用户${if (enabled) "开启" else "关闭"}常驻状态监控；不改变通知使用权或计时服务")
+            StatsTileService.requestRefresh(this)
+            Toast.makeText(this, if (!enabled) "常驻状态监控已关闭，计时通知仍保留" else
+                if (requested) "常驻监控已请求启动，请以新心跳为准" else "开关已开启；请确认通知使用权并重连", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "保存保活设置失败：${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
         renderPermissionRows()
     }
 
@@ -255,12 +313,36 @@ class SettingsActivity : Activity() {
                 { doShizukuGrant() }
             ),
             Row(
+                "常驻通知 / 状态监控",
+                "独立前台监控每 15 秒检查计时服务，失联时节流请求恢复。\n" +
+                    "开关：${if (ServiceHealth.persistentNotificationEnabled(this)) "开启" else "关闭"}；监控：${if (ServiceHealth.online(this, ServiceHealth.STATUS)) "心跳在线" else "无新心跳"}。\n" +
+                    "默认开启；关闭只停止额外状态监控，不隐藏计时服务必需的前台通知。\n" +
+                    "通知本身不保证保活；后台检查不持有额外唤醒锁，系统仍可能延迟或冻结。",
+                null,
+                if (!ServiceHealth.persistentNotificationEnabled(this)) "已关闭" else
+                    if (ServiceHealth.online(this, ServiceHealth.STATUS)) "心跳在线" else "等待心跳",
+                ServiceHealth.persistentNotificationEnabled(this) && ServiceHealth.online(this, ServiceHealth.STATUS),
+                if (ServiceHealth.persistentNotificationEnabled(this)) "关闭常驻状态监控" else "开启常驻状态监控",
+                { togglePersistentNotification() },
+                "查看系统通知设置", { open(notificationIntent()) }
+            ),
+            Row(
+                "快捷设置磁贴",
+                "下拉快捷设置 → 编辑 → 添加「LXstats 服务守护」。\n" +
+                    "系统绑定磁贴期间检查状态；点击打开重连页并等待新心跳。\n" +
+                    "添加磁贴不是永久保活，也不会自动授予无障碍权限。",
+                null, "可选入口", false, "打开重连页面  →", { reconnectNow() }
+            ),
+            Row(
                 "无障碍守护（后台锚点）",
                 "可选恢复入口，不读屏、不点击，只检查心跳。\n" +
-                    "不保证所有 ROM 自动重连，也不能绕过强制停止。\n" +
-                    "是否开启由系统设置决定；你关闭后后台不会自动补回。",
-                SecureToggle.isAccessibilityEnabled(this),
-                null, false,
+                    "当前：${ServiceHealth.guardLabel(this)}。\n" +
+                    "无通用公开重绑接口，失联请在系统无障碍设置确认。\n" +
+                    "不能绕过强制停止；你关闭后后台不会自动补回。",
+                null,
+                if (!SecureToggle.isAccessibilityEnabled(this)) "未授权" else
+                    if (ServiceHealth.online(this, ServiceHealth.GUARD)) "心跳在线" else "已授权 · 未连接",
+                SecureToggle.isAccessibilityEnabled(this) && ServiceHealth.online(this, ServiceHealth.GUARD),
                 "前往无障碍设置  →",
                 {
                     open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))

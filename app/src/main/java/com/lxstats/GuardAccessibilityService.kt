@@ -14,8 +14,9 @@ class GuardAccessibilityService : AccessibilityService() {
     private val check = object : Runnable {
         override fun run() {
             if (!running) return
+            ServiceHealth.beat(this@GuardAccessibilityService, ServiceHealth.GUARD, true)
             KeepAlive.pulse(this@GuardAccessibilityService, source = "guard-heartbeat")
-            if (running) worker?.postDelayed(this, 15_000L)
+            if (running) worker?.postDelayed(this, ServiceHealth.CHECK_MS)
         }
     }
 
@@ -26,15 +27,29 @@ class GuardAccessibilityService : AccessibilityService() {
         running = true
         val t = HandlerThread("lxstats-guard").apply { start() }
         thread = t
-        worker = Handler(t.looper).also { it.post(check) }
+        val handler = Handler(t.looper)
+        worker = handler
+        handler.post {
+            ServiceHealth.beat(this, ServiceHealth.GUARD, true)
+            ServiceDiagnostics.record(this, "GUARD_CONNECTED", "无障碍守护实际连接；不读取屏幕内容")
+            StatsTileService.requestRefresh(this)
+        }
+        handler.post(check)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { }
     override fun onInterrupt() { }
 
     private fun stopGuard() {
+        if (!running && worker == null) return
         running = false
         worker?.removeCallbacksAndMessages(null)
+        worker?.post {
+            ServiceHealth.beat(this, ServiceHealth.GUARD, false)
+            ServiceDiagnostics.record(this, "GUARD_DISCONNECTED", "无障碍守护断开；不会自动补回用户撤销的权限")
+            KeepAlive.wakeSoon(this)
+            StatsTileService.requestRefresh(this)
+        }
         thread?.quitSafely()
         worker = null
         thread = null

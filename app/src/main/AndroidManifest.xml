@@ -103,6 +103,30 @@
             </intent-filter>
         </receiver>
 
+        <!-- 独立状态监控：关闭常驻状态开关只停止它，不停止计时引擎。 -->
+        <service
+            android:name=".StatusService"
+            android:process=":status"
+            android:stopWithTask="false"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="user_enabled_local_media_statistics_health_monitor" />
+        </service>
+
+        <service
+            android:name=".StatsTileService"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:icon="@drawable/ic_guard"
+            android:label="@string/stats_tile_label">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
+        </service>
+
         <!-- 独立计时进程与可选守护；无法保证厂商 ROM 不冻结/终止服务。 -->
         <service
             android:name=".GuardAccessibilityService"

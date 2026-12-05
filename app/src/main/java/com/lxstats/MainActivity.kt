@@ -61,7 +61,10 @@ class MainActivity : Activity() {
         val previous = db.readLive()
         val wasStale = previous != null && !KeepAlive.running(previous)
         val granted = SecureToggle.isListenerEnabled(this)
-        if (granted) RecorderService.ensureStarted(this) // Activity 可见时主动启动。
+        if (granted) {
+            RecorderService.ensureStarted(this) // Activity 可见时主动启动。
+            StatusService.ensureStarted(this)
+        }
         val app = applicationContext
         Thread {
             if (wasStale && previous != null) {
@@ -136,6 +139,9 @@ class MainActivity : Activity() {
             append("当前：").append(status.label)
             append("\n最近心跳：").append(stamp(live?.writtenAt ?: 0L))
             append("\n最近有效计时：").append(stamp(live?.countedAt ?: 0L))
+            append("\n常驻状态监控：").append(if (!ServiceHealth.persistentNotificationEnabled(this@MainActivity)) "已关闭" else
+                if (ServiceHealth.online(this@MainActivity, ServiceHealth.STATUS)) "心跳在线" else "等待新心跳 / 已失联")
+            append("\n").append(ServiceHealth.guardLabel(this@MainActivity))
             if (!svcAlive) append("\n请确认通知使用权与后台策略，或到设置点立即重连。")
             if (live?.debug?.isNotBlank() == true) append("\n").append(live.debug)
             if (diagnosticsText.isNotBlank()) append("\n\n最近后台事件（历史，不代表当前异常）：\n").append(diagnosticsText)

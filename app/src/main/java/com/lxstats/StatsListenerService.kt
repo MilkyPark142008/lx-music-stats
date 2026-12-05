@@ -10,6 +10,8 @@ class StatsListenerService : NotificationListenerService() {
         super.onListenerConnected()
         ServiceDiagnostics.record(this, "LISTENER_CONNECTED", "通知监听器已连接，尝试启动计时服务")
         RecorderService.ensureStarted(this)
+        StatusService.ensureStarted(this)
+        StatsTileService.requestRefresh(this)
         KeepAlive.schedule(this)
     }
 
