@@ -18,7 +18,12 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 // 周期/短期广播到达后续约一次周期；普通心跳检查不改变已有闹钟。
                 KeepAlive.schedule(app)
-                KeepAlive.pulse(app, source = source, followUps = followUps)
+                KeepAlive.pulse(
+                    app,
+                    source = source,
+                    followUps = followUps,
+                    listenerConnectedInProcess = StatsListenerService.isConnectedInProcess()
+                )
             }
             catch (e: Exception) { Log.w("LXstats", "广播恢复检查失败", e) }
             finally { pending.finish() }

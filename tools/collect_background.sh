@@ -17,7 +17,7 @@ done
 printf '\n== Uptime ==\n'
 cat /proc/uptime
 printf '\n== Relevant processes (absence may mean killed or not started) ==\n'
-ps -A | grep -E 'com\.lxstats(:stats|:guard|:status)?([[:space:]]|$)|cn\.toside\.music' || echo 'No matching process; ps output may be restricted'
+ps -A | grep -E 'com\.lxstats(:stats|:guard|:status|:listener)?([[:space:]]|$)|cn\.toside\.music' || echo 'No matching process; ps output may be restricted'
 printf '\n== LXstats services (foreground/lifecycle) ==\n'
 dumpsys activity services com.lxstats 2>&1
 printf '\n== LXstats process exit history (may predate this test) ==\n'

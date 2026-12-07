@@ -34,7 +34,7 @@ object ServiceDiagnostics {
         append("\n通知渠道重要性：计时=${manager.getNotificationChannel(StatsConfig.CHANNEL_ID)?.importance}，监控=${manager.getNotificationChannel(StatusService.CHANNEL_ID)?.importance}")
         append("\n状态监控开关：${ServiceHealth.persistentNotificationEnabled(c)}，心跳：${ServiceHealth.online(c, ServiceHealth.STATUS)}")
         append("\n${ServiceHealth.guardLabel(c)}")
-        append("\n计时绑定：监控=${ServiceHealth.online(c, ServiceHealth.STATUS_BINDING)}，守护=${ServiceHealth.online(c, ServiceHealth.GUARD_BINDING)}")
+        append("\n计时绑定：监控=${ServiceHealth.online(c, ServiceHealth.STATUS_BINDING)}，守护=${ServiceHealth.online(c, ServiceHealth.GUARD_BINDING)}，监听器=${ServiceHealth.online(c, ServiceHealth.LISTENER_BINDING)}")
         append("\n绑定/授权均不等于有效计时，强制停止或整个应用被冻结无法保证恢复。")
     }
 
@@ -43,7 +43,7 @@ object ServiceDiagnostics {
         try {
             val manager = c.getSystemService(ActivityManager::class.java)
             val exit = manager.getHistoricalProcessExitReasons(c.packageName, 0, 10)
-                .firstOrNull { it.processName == "${c.packageName}:stats" } ?: return
+                .firstOrNull { it.processName in setOf("${c.packageName}:stats", "${c.packageName}:listener") } ?: return
             val reason = when (exit.reason) {
                 ApplicationExitInfo.REASON_USER_REQUESTED -> "用户请求/系统清理（不能仅凭此项认定强行停止）"
                 ApplicationExitInfo.REASON_LOW_MEMORY -> "低内存回收"
@@ -56,7 +56,7 @@ object ServiceDiagnostics {
             }
             val time = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(exit.timestamp))
             // 只展示系统提供的摘要，不读取崩溃 trace、不访问其他应用的退出记录。
-            record(c, "PROCESS_EXIT", "系统最近的 :stats 退出：$time，$reason；${exit.description.orEmpty().take(250)}。可能早于本次中断。")
+            record(c, "PROCESS_EXIT", "系统最近的 ${exit.processName} 进程退出：$time，$reason；${exit.description.orEmpty().take(250)}。可能早于本次中断。")
         } catch (e: Exception) {
             record(c, "EXIT_QUERY_FAILED", "系统退出原因不可读取：${e.javaClass.simpleName}")
         }

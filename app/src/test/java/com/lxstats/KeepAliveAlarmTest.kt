@@ -51,6 +51,7 @@ class KeepAliveAlarmTest {
                 db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
                     "pkg", 0L, -1L, 0f, "ready"))
             }
+            ServiceHealth.beat(context, ServiceHealth.LISTENER, true)
             KeepAlive.pulse(context, source = "guard-heartbeat")
             assertEquals(due, shadowOf(manager).peekNextScheduledAlarm()!!.triggerAtTime)
         }
@@ -83,6 +84,7 @@ class KeepAliveAlarmTest {
             db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
                 "pkg", 0L, -1L, 0f, "ready"))
         }
+        ServiceHealth.beat(context, ServiceHealth.LISTENER, true)
         KeepAlive.pulse(context, source = "status-missing")
         StatsDb(context).use { db ->
             val diagnostic = db.diagnosticRows().first { it.kind == "RECOVERY_REQUEST" }
@@ -102,9 +104,41 @@ class KeepAliveAlarmTest {
             db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
                 "pkg", 0L, -1L, 0f, "ready"))
         }
+        ServiceHealth.beat(context, ServiceHealth.LISTENER, true)
         KeepAlive.pulse(context, source = "both-healthy")
         StatsDb(context).use { assertTrue(it.diagnosticRows().isEmpty()) }
         assertFalse(context.getFileStreamPath("recovery.lock").length() >= 8L)
+    }
+
+    @Test fun healthyRecorderRecoversListenerWithMissingHeartbeat() {
+        StatsDb(context).use { db ->
+            db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
+                "pkg", 0L, -1L, 0f, "ready"))
+        }
+        KeepAlive.pulse(context, source = "listener-heartbeat-missing")
+        StatsDb(context).use { db ->
+            val diagnostic = db.diagnosticRows().first { it.kind == "RECOVERY_REQUEST" }
+            assertTrue(diagnostic.detail.contains("通知监听失联=true"))
+            assertTrue(diagnostic.detail.contains("启动请求=服务已有心跳"))
+            assertFalse(diagnostic.detail.contains("重绑请求=null"))
+            assertTrue(KeepAlive.ready(db.readLive()))
+            assertEquals(0L, db.totalMs())
+        }
+    }
+
+    @Test fun healthyRecorderRequestsListenerRecoveryWhenListenerProcessIsNotBound() {
+        ServiceHealth.beat(context, ServiceHealth.LISTENER, true) // 心跳可能尚未过期，进程内状态能识别监听器未绑定。
+        StatsDb(context).use { db ->
+            db.writeLive(LiveRow(SystemClock.elapsedRealtime(), true, "NONE", "", "", 0L,
+                "pkg", 0L, -1L, 0f, "ready"))
+        }
+        KeepAlive.pulse(context, source = "listener-process-unbound", listenerConnectedInProcess = false)
+        StatsDb(context).use { db ->
+            val diagnostic = db.diagnosticRows().first { it.kind == "RECOVERY_REQUEST" }
+            assertTrue(diagnostic.detail.contains("通知监听失联=true"))
+            assertTrue(KeepAlive.ready(db.readLive()))
+            assertEquals(0L, db.totalMs())
+        }
     }
 
     @Test fun shortAlarmCarriesBoundedBudgetAndPermissionRevocationCancelsIt() {

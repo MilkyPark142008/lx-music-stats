@@ -184,4 +184,59 @@ class RecorderBindingTest {
         assertFalse(ServiceHealth.online(context, ServiceHealth.STATUS_BINDING))
         assertEquals(1, context.startCalls)
     }
+
+    @Test fun bindingDeathRetriesWithoutAnotherMaintainCall() {
+        binding.maintain(true); idle()
+        context.connection!!.onBindingDied(component)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(59)); idle()
+        assertEquals(1, context.bindCalls)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1)); idle()
+        assertEquals(2, context.bindCalls)
+    }
+
+    @Test fun connectionTimeoutRetriesWithoutAnotherMaintainCall() {
+        binding.maintain(true); idle()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(45)); idle()
+        assertEquals(1, context.unbindCalls)
+        assertEquals(1, context.bindCalls)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(60)); idle()
+        assertEquals(2, context.bindCalls)
+    }
+
+    @Test fun oldConnectionCallbacksCannotReleaseOrConfirmNewConnection() {
+        binding.maintain(true); idle()
+        val oldConnection = context.connection!!
+        oldConnection.onBindingDied(component)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(60)); idle()
+        val currentConnection = context.connection!!
+        assertNotSame(oldConnection, currentConnection)
+        oldConnection.onServiceConnected(component, Binder())
+        assertEquals(0, context.startCalls)
+        assertFalse(ServiceHealth.online(context, ServiceHealth.STATUS_BINDING))
+        currentConnection.onServiceConnected(component, Binder())
+        oldConnection.onServiceDisconnected(component)
+        oldConnection.onBindingDied(component)
+        assertTrue(ServiceHealth.online(context, ServiceHealth.STATUS_BINDING))
+        assertEquals(1, context.startCalls)
+        assertEquals(1, context.unbindCalls)
+    }
+
+    @Test fun closeCancelsPendingAutonomousRetry() {
+        binding.maintain(true); idle()
+        context.connection!!.onBindingDied(component)
+        binding.close(); idle()
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2)); idle()
+        assertEquals(1, context.bindCalls)
+    }
+
+    @Test fun revokedPermissionCancelsAutonomousRetry() {
+        binding.maintain(true); idle()
+        context.connection!!.onBindingDied(component)
+        Settings.Secure.putString(context.contentResolver, "enabled_notification_listeners", "")
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(2)); idle()
+        assertEquals(1, context.bindCalls)
+        assertEquals(0, context.startCalls)
+        assertFalse(ServiceHealth.online(context, ServiceHealth.STATUS_BINDING))
+    }
+
 }

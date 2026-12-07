@@ -72,10 +72,12 @@ def check():
     assert con.execute("SELECT COUNT(*),MIN(at),MAX(at) FROM service_diagnostics").fetchone() == (100, 5, 104)
     assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
     # 静态验证界面退出不停止服务、清理任务不重置已有统计。
-    for name in (".RecorderService", ".StatsListenerService"):
+    for name, process in ((".RecorderService", ":stats"), (".StatsListenerService", ":listener")):
         service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == name)
         assert service.get(ANDROID + "stopWithTask") == "false"
-        assert service.get(ANDROID + "process") == ":stats"
+        assert service.get(ANDROID + "process") == process
+    receiver = next(node for node in manifest.findall("application/receiver") if node.get(ANDROID + "name") == ".BootReceiver")
+    assert receiver.get(ANDROID + "process") == ":listener"
     recorder = (ROOT / "app/src/main/java/com/lxstats/RecorderService.kt").read_text()
     removed = recorder.split("override fun onTaskRemoved", 1)[1].split("override fun onDestroy", 1)[0]
     assert "stopSelf" not in removed and "endSession" not in removed and "safeTick()" in removed
@@ -98,9 +100,18 @@ def check():
     assert "setOngoing(true)" in status_source and "KeepAlive.pulse" in status_source
     assert "WakeLock" not in status_source and "RecordingStore" not in status_source
     assert "statusMissing" in pulse and "StatusService.ensureStarted(app)" in pulse
+    assert "listenerMissing" in pulse and "通知监听失联" in pulse
+    listener_source = (ROOT / "app/src/main/java/com/lxstats/StatsListenerService.kt").read_text()
+    assert 'HandlerThread("lxstats-listener")' in listener_source
+    assert 'RecorderBinding(this, "listener")' in listener_source
+    assert "ServiceHealth.LISTENER" in listener_source and "KeepAlive.pulse" in listener_source
+    assert "SecureToggle.rebindListener(this)" in listener_source
+    assert "listenerConnectedInProcess" in receiver_source and "isConnectedInProcess()" in listener_source
     binding_source = (ROOT / "app/src/main/java/com/lxstats/RecorderBinding.kt").read_text()
     assert "Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT" in binding_source
     assert "onBindingDied" in binding_source and "onNullBinding" in binding_source
+    assert "private val recheck = Runnable { updateBinding() }" in binding_source
+    assert "connection !== this" in binding_source and "connection !== failedConnection" in binding_source
     assert "recorderBinding.close()" in status_source
     guard_source = (ROOT / "app/src/main/java/com/lxstats/GuardAccessibilityService.kt").read_text()
     assert 'RecorderBinding(this, "guard")' in guard_source and "recorderBinding?.close()" in guard_source

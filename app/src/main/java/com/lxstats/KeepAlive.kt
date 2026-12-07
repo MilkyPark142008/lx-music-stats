@@ -53,7 +53,13 @@ object KeepAlive {
     fun ready(live: LiveRow?): Boolean = running(live) && live?.connected == true
 
     /** 文件锁和尝试时间跨进程共享；节流不会吞掉短期复查机会。 */
-    fun pulse(c: Context, force: Boolean = false, source: String = "heartbeat", followUps: Int = 0) {
+    fun pulse(
+        c: Context,
+        force: Boolean = false,
+        source: String = "heartbeat",
+        followUps: Int = 0,
+        listenerConnectedInProcess: Boolean? = null
+    ) {
         val app = c.applicationContext
         if (!listenerGranted(app)) {
             cancel(app)
@@ -74,7 +80,9 @@ object KeepAlive {
                     val live = StatsDb(app).use { it.readLive() }
                     val statusMissing = ServiceHealth.persistentNotificationEnabled(app) &&
                         !ServiceHealth.online(app, ServiceHealth.STATUS)
-                    if (!force && ready(live) && !statusMissing) return
+                    val listenerMissing = listenerConnectedInProcess == false ||
+                        !ServiceHealth.online(app, ServiceHealth.LISTENER)
+                    if (!force && ready(live) && !statusMissing && !listenerMissing) return
                     val now = System.currentTimeMillis()
                     val lastAttempt = if (file.length() >= 8L) { file.seek(0); file.readLong() } else 0L
                     val delay = RecoveryPolicy.retryDelay(lastAttempt, now)
@@ -87,10 +95,10 @@ object KeepAlive {
                     val start = if (!running(live)) RecorderService.ensureStarted(app) else null
                     val statusStart = if (statusMissing) StatusService.ensureStarted(app) else null
                     // 状态服务失联但计时仍健康时，不打断正在工作的媒体连接。
-                    val rebound = if (force || !ready(live)) SecureToggle.rebindListener(app) else null
+                    val rebound = if (force || !ready(live) || listenerMissing) SecureToggle.rebindListener(app) else null
                     val startText = when (start) { true -> "已接受"; false -> "被拒绝"; null -> "服务已有心跳" }
                     ServiceDiagnostics.record(app, "RECOVERY_REQUEST",
-                        "$source：启动请求=$startText，状态监控启动=$statusStart，重绑请求=$rebound；请求接受不代表恢复成功")
+                        "$source：启动请求=$startText，状态监控启动=$statusStart，通知监听失联=$listenerMissing，重绑请求=$rebound；请求接受不代表恢复成功")
                     if (followUps > 0) wakeSoon(app, RecoveryPolicy.RETRY_MS + 1000L, followUps - 1)
                 } finally { lock.release() }
             }
