@@ -1,20 +1,26 @@
+# IDE and build outputs
 *.iml
-.gradle/
 .idea/
-.DS_Store
-/build
-/app/build
-/captures
-.externalNativeBuild
-.cxx
+.vscode/
+.gradle/
+.kotlin/
+**/build/
+.cxx/
+.externalNativeBuild/
 local.properties
-
-# 嵌套的旧工程副本不参与构建或提交；工作区根目录为唯一工程。
-/lx-music-stats/
+.DS_Store
+__pycache__/
+*.pyc
 *.log
+*.apk
 
-# 仓库内保留 app/debug.keystore：让 CI 每次构建签名一致，便于覆盖安装
-# 这是公开调试密钥，切勿用于正式发布签名
+# Temporary copies and editor backups
+.backup/
+port/
+lx-music-stats/
+*.zip
 
-# 文件编辑工具自动生成的备份，不应上传。
-/.backup/
+# Public debug key is required for compatible CI updates; never a release key
+*.jks
+*.keystore
+!app/debug.keystore

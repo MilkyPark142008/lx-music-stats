@@ -36,7 +36,7 @@ dumpsys alarm 2>&1 | grep -F 'com.lxstats' || echo 'No matching alarm references
 printf '\n== LXstats app operations ==\n'
 cmd appops get com.lxstats 2>&1
 printf '\n== Recent LXstats-tagged log (last 120 lines, not full system log) ==\n'
-logcat -d -v threadtime -s LXstats:V '*:S' 2>&1 | tail -n 120
+logcat -d -v threadtime -s LXstats:V LXstats-Runtime:V PrivKitServer:V '*:S' 2>&1 | tail -n 120
 printf '\n== End ==\n'
 printf '%s\n' 'This is a read-only snapshot. Inspect locally before sharing: song titles or crash messages may appear.'
 printf '%s\n' 'ADB / Shizuku and USB charging can affect background behaviour; also repeat the test without them.'

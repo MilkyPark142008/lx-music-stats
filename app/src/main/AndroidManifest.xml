@@ -1,170 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
-
-    <!-- Android 9 及以下写公共 Download 目录才需要；Android 10+ 走 MediaStore，无需此权限 -->
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28" />
-
-    <!-- Shizuku 一键授权用；不装 Shizuku 也不影响其它授权方式 -->
-    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-
-    <!-- 可选高级权限：不会通过普通运行时权限弹窗获得，只在用户主动选择
-         ADB/Shizuku 的 pm grant 时尝试授予（部分 ROM 仍可能拒绝）。
-         必须声明该权限才能执行此授权；代码在使用前检查是否已实际授予。
-         仅对此有意声明抑制 ProtectedPermissions，不关闭其他 Lint 检查。 -->
-    <uses-permission
-        android:name="android.permission.WRITE_SECURE_SETTINGS"
-        tools:ignore="ProtectedPermissions" />
-
-    <!-- 开机恢复入口；是否允许自启动仍由系统和用户的省电策略决定。 -->
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
-    <!-- Android 11+ 包可见性：不声明就查不到厂商系统管家，自启动页也就跳不过去 -->
-    <queries>
-        <!-- 小米 / Redmi / POCO -->
-        <package android:name="com.miui.securitycenter" />
-        <package android:name="com.miui.powerkeeper" />
-        <!-- 华为 / 荣耀 -->
-        <package android:name="com.huawei.systemmanager" />
-        <package android:name="com.hihonor.systemmanager" />
-        <package android:name="com.hihonor.devicemanager" />
-        <!-- OPPO / realme / 一加 -->
-        <package android:name="com.coloros.safecenter" />
-        <package android:name="com.oppo.safe" />
-        <package android:name="com.coloros.oppoguardelf" />
-        <package android:name="com.oneplus.security" />
-        <!-- vivo / iQOO -->
-        <package android:name="com.vivo.permissionmanager" />
-        <package android:name="com.iqoo.secure" />
-        <!-- 其它 -->
-        <package android:name="com.meizu.safe" />
-        <package android:name="com.samsung.android.sm" />
-        <package android:name="com.samsung.android.lool" />
-        <package android:name="com.asus.mobilemanager" />
-        <package android:name="com.letv.android.letvsafe" />
-        <package android:name="com.zte.heartyservice" />
-        <package android:name="com.lenovo.security" />
-        <package android:name="com.smartisanos.security" />
-        <package android:name="com.evenwell.powersaving.g3" />
-        <package android:name="com.htc.pitroad" />
-    </queries>
-
-    <application
-        android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="@string/app_name"
-        android:theme="@style/AppTheme"
-        android:supportsRtl="true">
-
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="com.lxstats.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
-
-        <meta-data
-            android:name="moe.shizuku.client.V3_SUPPORT"
-            android:value="true" />
-
-        <activity
-            android:name=".MainActivity"
-            android:exported="true"
-            android:label="@string/app_name">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <application android:name="com.lxstats.runtime.App" android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name" android:theme="@style/AppTheme" android:supportsRtl="true">
+        <activity android:name="com.lxstats.MainActivity" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
-
-        <activity
-            android:name=".SettingsActivity"
-            android:exported="false"
-            android:label="设置与权限" />
-
-        <receiver
-            android:name=".BootReceiver"
-            android:process=":listener"
-            android:enabled="true"
-            android:exported="false"
-            android:directBootAware="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
+        <activity android:name="com.lxstats.PrivilegeActivity" android:exported="false" />
+        <activity android:name="com.lxstats.SettingsActivity" android:exported="false" />
+        <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku"
+            android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <receiver android:name="com.lxstats.runtime.receiver.BootReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
-
-        <!-- 独立状态监控：关闭常驻状态开关只停止它，不停止计时引擎。 -->
-        <service
-            android:name=".StatusService"
-            android:process=":status"
-            android:stopWithTask="false"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="user_enabled_local_media_statistics_health_monitor" />
+        <service android:name="com.lxstats.runtime.service.StatusService" android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User enabled local media playback statistics and persistent running status" />
         </service>
-
-        <service
-            android:name=".StatsTileService"
-            android:exported="true"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
-            android:icon="@drawable/ic_guard"
-            android:label="@string/stats_tile_label">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="true" />
-        </service>
-
-        <!-- 独立计时进程与可选守护；无法保证厂商 ROM 不冻结/终止服务。 -->
-        <service
-            android:name=".GuardAccessibilityService"
-            android:process=":guard"
-            android:stopWithTask="false"
-            android:exported="true"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
-            android:label="@string/guard_label">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/guard_accessibility_config" />
-        </service>
-
-        <service
-            android:name=".StatsListenerService"
-            android:process=":listener"
-            android:stopWithTask="false"
-            android:exported="true"
+        <service android:name="com.lxstats.StatsListenerService" android:exported="true" android:stopWithTask="false"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
         </service>
-
-        <!-- started + sticky 前台计时引擎：划掉界面任务不停止；只有它写统计数据库。 -->
-        <service
-            android:name=".RecorderService"
-            android:process=":stats"
-            android:stopWithTask="false"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="local_media_playback_statistics" />
+        <service android:name="com.lxstats.runtime.service.KeepAliveAccessibilityService"
+            android:exported="true" android:label="@string/a11y_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/a11y_info_standard" />
         </service>
     </application>
 </manifest>

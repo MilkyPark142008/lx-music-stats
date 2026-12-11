@@ -1,137 +1,109 @@
-"""轻量项目预检：只检查源文件、XML 和升级 SQL，不执行 Gradle/本地构建。"""
+"""Source-only preflight for the root LXstats/LXstats project. Never invokes Gradle."""
 from pathlib import Path
 import re
 import sqlite3
 import xml.etree.ElementTree as ET
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
+KOTLIN = ROOT / "core/src/main/java"
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 
 
 def check():
     required = [
-        ".github/workflows/build.yml", "gradlew", "gradle/wrapper/gradle-wrapper.jar",
-        "app/debug.keystore", "app/src/main/java/com/lxstats/RecorderService.kt",
-        "app/src/main/java/com/lxstats/RecoveryPolicy.kt",
-        "app/src/main/java/com/lxstats/RecordingStore.kt",
-        "app/src/main/java/com/lxstats/RecordingStatus.kt",
-        "app/src/main/java/com/lxstats/ServiceDiagnostics.kt",
-        "app/src/main/java/com/lxstats/ServiceHealth.kt",
-        "app/src/main/java/com/lxstats/StatusService.kt",
-        "app/src/main/java/com/lxstats/StatsTileService.kt",
-        "app/src/main/java/com/lxstats/RecorderBinding.kt",
-        "app/src/test/java/com/lxstats/RecorderBindingTest.kt",
-        "app/src/test/java/com/lxstats/ServiceHealthTest.kt",
-        "app/src/test/java/com/lxstats/KeepAliveAlarmTest.kt",
-        "tools/collect_background.sh",
+        "settings.gradle.kts", "build.gradle.kts", "gradlew",
+        "gradle/wrapper/gradle-wrapper.jar", ".github/workflows/build.yml",
+        "core/build.gradle.kts", "app/build.gradle.kts",
+        "app/debug.keystore", "app/src/main/AndroidManifest.xml",
+        "core/src/main/aidl/com/lxstats/runtime/ipc/IPrivilegeShizukuStartService.aidl",
     ]
     for name in required:
         assert (ROOT / name).is_file(), f"Missing: {name}"
+    wrapper = ROOT / "gradle/wrapper/gradle-wrapper.jar"
+    assert hashlib.sha256(wrapper.read_bytes()).hexdigest() == "3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98", "Wrapper differs from official distribution"
+    properties = (ROOT / "gradle/wrapper/gradle-wrapper.properties").read_text()
+    assert "gradle-9.8.2-bin.zip" in properties
+    assert "21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607" in properties
+    assert (ROOT / "core/src/main/AndroidManifest.xml").is_file()
+    settings = (ROOT / "settings.gradle.kts").read_text()
+    assert 'include(":app", ":core")' in settings
+    application_build = (ROOT / "app/build.gradle.kts").read_text()
+    assert 'applicationId = "com.lxstats"' in application_build
+    assert 'applicationIdSuffix' not in application_build
+
+    classes = set()
+    packages = {}
+    files = list(KOTLIN.rglob("*.kt"))
+    assert files, "No production Kotlin sources"
+    for path in files:
+        text = path.read_text()
+        package = re.search(r'^package\s+([\w.]+)', text, re.M).group(1)
+        classes.update(package + "." + name for name in re.findall(r'\bclass\s+(\w+)', text))
+        symbols = packages.setdefault(package, set())
+        symbols.update(re.findall(r'(?:class|object|val|var)\s+(\w+)', text))
+        symbols.update(re.findall(r'fun\s+(?:<[^>]+>\s*)?(?:\w+\.)?(\w+)\s*\(', text))
+        for removed in ["SubscriptionRepository", "MatchingRuntime", "ActionPerformer",
+                        "rootInActiveWindow", "dispatchGesture", "RecorderBinding",
+                        "KeepAlive.", "ServiceHealth", "RecoveryPolicy"]:
+            assert removed not in text, f"Removed engine reference: {path.name}: {removed}"
+    # AIDL interfaces are generated during CI rather than declared in Kotlin.
+    for path in (ROOT / "core/src/main/aidl").rglob("*.aidl"):
+        text = path.read_text()
+        package = re.search(r"package\s+([\w.]+)", text).group(1)
+        packages.setdefault(package, set()).update(re.findall(r"interface\s+(\w+)", text))
+    for path in files:
+        for reference in re.findall(
+            r'^import\s+(com\.lxstats\.[\w.*]+)',
+            path.read_text(), re.M
+        ):
+            package, _, symbol = reference.rpartition(".")
+            assert symbol == "*" or symbol in packages.get(package, set()), f"Missing local import: {reference}"
+
     xml_files = list((ROOT / "app/src").rglob("*.xml"))
     for path in xml_files:
         ET.parse(path)
     manifest = ET.parse(ROOT / "app/src/main/AndroidManifest.xml").getroot()
-    # 高级权限为明确的单点 Lint 例外，禁止把抑制扩大到整个 Manifest。
-    tools_ignore = "{http://schemas.android.com/tools}ignore"
-    assert manifest.get(tools_ignore) is None, "Do not suppress Lint on the manifest root"
-    protected = [node for node in manifest.findall("uses-permission")
-                 if node.get(ANDROID + "name") == "android.permission.WRITE_SECURE_SETTINGS"]
-    assert len(protected) == 1 and protected[0].get(tools_ignore) == "ProtectedPermissions"
-    assert all(node is protected[0] for node in manifest.iter()
-               if "ProtectedPermissions" in (node.get(tools_ignore) or "").split(",")), \
-        "ProtectedPermissions must only be suppressed on WRITE_SECURE_SETTINGS"
-    receiver = manifest.find("application/receiver")
-    assert receiver is not None and receiver.get(ANDROID + "exported") == "false"
-    for node in manifest.findall("application/service"):
-        name = node.get(ANDROID + "name", "")
-        assert (ROOT / "app/src/main/java/com/lxstats" / (name.lstrip(".") + ".kt")).exists(), name
-    # 捕获误写到 Kotlin 普通字符串中的裸换行（注释和三引号文本排除）。
-    for path in (ROOT / "app/src").rglob("*.kt"):
-        text = path.read_text()
-        text = re.sub(r'/\*.*?\*/|//[^\n]*|""".*?"""', '', text, flags=re.S)
-        for match in re.finditer(r'"(?:\\.|[^"\\])*"', text):
-            assert "\n" not in match.group(), f"Raw newline in Kotlin string: {path.name}"
-    # 直接验证心跳迁移 SQL 不破坏已有统计数据。
-    con = sqlite3.connect(":memory:")
-    con.execute("CREATE TABLE daily(date TEXT PRIMARY KEY,ms INTEGER NOT NULL)")
-    con.execute("INSERT INTO daily VALUES('2026-01-01',1234)")
-    con.execute("CREATE TABLE live(id INTEGER PRIMARY KEY,tick_at INTEGER)")
-    con.execute("INSERT INTO live VALUES(1,1000)")
-    source = (ROOT / "app/src/main/java/com/lxstats/StatsDb.kt").read_text()
-    sql = re.search(r'db.execSQL\("(ALTER TABLE live[^"\n]+)"\)', source).group(1)
-    con.execute(sql)
-    assert con.execute("SELECT written_at FROM live").fetchone() == (0,)
-    assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
-    counted_sql = re.search(r'db.execSQL\("(ALTER TABLE live ADD COLUMN counted_at[^"\n]+)"\)', source).group(1)
-    con.execute(counted_sql)
-    assert con.execute("SELECT counted_at FROM live").fetchone() == (0,)
-    con.execute("CREATE TABLE service_diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL)")
-    for i in range(105):
-        con.execute("INSERT INTO service_diagnostics(at,kind,detail) VALUES(?,?,?)", (i, "EVENT", str(i)))
-        con.execute("DELETE FROM service_diagnostics WHERE id NOT IN (SELECT id FROM service_diagnostics ORDER BY id DESC LIMIT 100)")
-    assert con.execute("SELECT COUNT(*),MIN(at),MAX(at) FROM service_diagnostics").fetchone() == (100, 5, 104)
-    assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
-    # 静态验证界面退出不停止服务、清理任务不重置已有统计。
-    for name, process in ((".RecorderService", ":stats"), (".StatsListenerService", ":listener")):
-        service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == name)
-        assert service.get(ANDROID + "stopWithTask") == "false"
-        assert service.get(ANDROID + "process") == process
-    receiver = next(node for node in manifest.findall("application/receiver") if node.get(ANDROID + "name") == ".BootReceiver")
-    assert receiver.get(ANDROID + "process") == ":listener"
-    recorder = (ROOT / "app/src/main/java/com/lxstats/RecorderService.kt").read_text()
-    removed = recorder.split("override fun onTaskRemoved", 1)[1].split("override fun onDestroy", 1)[0]
-    assert "stopSelf" not in removed and "endSession" not in removed and "safeTick()" in removed
-    keep_alive = (ROOT / "app/src/main/java/com/lxstats/KeepAlive.kt").read_text()
-    pulse = keep_alive.split("fun pulse(", 1)[1].split("fun listenerGranted", 1)[0]
-    assert not re.search(r'\bschedule\(', pulse), "Heartbeat must not postpone the periodic alarm"
-    assert "OverlappingFileLockException" in pulse, "Same-process lock contention must retain follow-up"
-    receiver_source = (ROOT / "app/src/main/java/com/lxstats/BootReceiver.kt").read_text()
-    assert "KeepAlive.schedule(app)" in receiver_source, "Alarm delivery must renew the periodic fallback"
-    # 保活组件注册和边界：状态服务与计时进程隔离，磁贴由系统绑定。
-    status_service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == ".StatusService")
-    assert status_service.get(ANDROID + "process") == ":status"
-    assert status_service.get(ANDROID + "stopWithTask") == "false"
-    assert status_service.get(ANDROID + "exported") == "false"
-    assert status_service.get(ANDROID + "foregroundServiceType") == "specialUse"
-    tile_service = next(node for node in manifest.findall("application/service") if node.get(ANDROID + "name") == ".StatsTileService")
-    assert tile_service.get(ANDROID + "permission") == "android.permission.BIND_QUICK_SETTINGS_TILE"
-    status_source = (ROOT / "app/src/main/java/com/lxstats/StatusService.kt").read_text()
-    assert "ServiceHealth.CHECK_MS" in status_source and "START_STICKY" in status_source
-    assert "setOngoing(true)" in status_source and "KeepAlive.pulse" in status_source
-    assert "WakeLock" not in status_source and "RecordingStore" not in status_source
-    assert "statusMissing" in pulse and "StatusService.ensureStarted(app)" in pulse
-    assert "listenerMissing" in pulse and "通知监听失联" in pulse
-    listener_source = (ROOT / "app/src/main/java/com/lxstats/StatsListenerService.kt").read_text()
-    assert 'HandlerThread("lxstats-listener")' in listener_source
-    assert 'RecorderBinding(this, "listener")' in listener_source
-    assert "ServiceHealth.LISTENER" in listener_source and "KeepAlive.pulse" in listener_source
-    assert "SecureToggle.rebindListener(this)" in listener_source
-    assert "listenerConnectedInProcess" in receiver_source and "isConnectedInProcess()" in listener_source
-    binding_source = (ROOT / "app/src/main/java/com/lxstats/RecorderBinding.kt").read_text()
-    assert "Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT" in binding_source
-    assert "onBindingDied" in binding_source and "onNullBinding" in binding_source
-    assert "private val recheck = Runnable { updateBinding() }" in binding_source
-    assert "connection !== this" in binding_source and "connection !== failedConnection" in binding_source
-    assert "recorderBinding.close()" in status_source
-    guard_source = (ROOT / "app/src/main/java/com/lxstats/GuardAccessibilityService.kt").read_text()
-    assert 'RecorderBinding(this, "guard")' in guard_source and "recorderBinding?.close()" in guard_source
-    safe_tick = recorder.split("private fun safeTick()", 1)[1].split("private fun tick()", 1)[0]
-    assert "KeepAlive.pulse" not in safe_tick and "ServiceHealth.online" not in safe_tick
-    assert 'HandlerThread("lxstats-recorder-health")' in recorder
-    assert "healthWorker?.removeCallbacksAndMessages(null)" in recorder
-    assert "serviceBinder else null" in recorder
-    assert "STATUS_START_REJECTED" in status_source and "STATUS_FOREGROUND_FAILED" in status_source
-    health_source = (ROOT / "app/src/main/java/com/lxstats/ServiceHealth.kt").read_text()
-    for sql in re.findall(r'db.execSQL\("(CREATE TABLE[^"\n]+)"\)', health_source):
-        con.execute(sql)
-    con.execute("INSERT INTO options VALUES('persistent_notification',0)")
-    con.execute("INSERT INTO heartbeat VALUES('guard',1000,2000,1)")
-    assert con.execute("SELECT value FROM options").fetchone() == (0,)
-    assert con.execute("SELECT ms FROM daily").fetchone() == (1234,)
+    app = manifest.find("application")
+    assert app.get(ANDROID + "name") in classes
+    assert app.get(ANDROID + "icon") == "@mipmap/ic_launcher"
+    assert app.get(ANDROID + "roundIcon") == "@mipmap/ic_launcher_round"
+    for component in app:
+        if component.tag in ("service", "activity", "receiver"):
+            assert component.get(ANDROID + "name") in classes
+    service = next(node for node in app.findall("service")
+                   if node.get(ANDROID + "name") == "com.lxstats.runtime.service.StatusService")
+    assert service.get(ANDROID + "stopWithTask") == "false"
+    assert service.get(ANDROID + "foregroundServiceType") == "specialUse"
+    assert service.get(ANDROID + "permission") == "android.permission.DUMP"
+    a11y = ET.parse(ROOT / "app/src/main/res/xml/a11y_info_standard.xml").getroot()
+    for key in ("canRetrieveWindowContent", "canPerformGestures", "canTakeScreenshot"):
+        assert a11y.get(ANDROID + key) == "false"
+    for name in ("StatsDb.kt", "PlaybackRecorder.kt", "PlaybackTiming.kt", "RecordingStore.kt"):
+        assert (KOTLIN / "com/lxstats" / name).is_file()
+    for name in ("PrivilegeRecovery.kt", "PrivilegeOwnerLifecycle.kt", "RuntimeServiceControl.kt"):
+        assert (KOTLIN / "com/lxstats/runtime/priv" / name).is_file()
+
+    # Validate migration SQL against an isolated in-memory database, never user statistics.
+    source = (KOTLIN / "com/lxstats/StatsDb.kt").read_text()
+    assert '"lxstats.db", null, 5' in source
     upgrade = source.split("override fun onUpgrade", 1)[1].split("private fun createDiagnosticsTable", 1)[0]
-    assert not re.search(r'DROP\s+TABLE|DELETE\s+FROM', upgrade, re.I), "Upgrade must preserve recordings"
-    con.close()
-    print(f"Project preflight passed: {len(xml_files)} XML files, Kotlin string check, migration SQL, diagnostic retention, task/alarm invariants (not a build)")
+    assert not re.search(r'DROP\s+TABLE|DELETE\s+FROM', upgrade, re.I)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE daily(date TEXT PRIMARY KEY,ms INTEGER NOT NULL)")
+        db.execute("INSERT INTO daily VALUES('2026-01-01',1234)")
+        db.execute("CREATE TABLE live(id INTEGER PRIMARY KEY,tick_at INTEGER)")
+        db.execute("INSERT INTO live VALUES(1,1000)")
+        for field in ("written_at", "counted_at"):
+            sql = re.search(r'db.execSQL\("(ALTER TABLE live ADD COLUMN ' + field + r'[^"\n]+)"\)', source).group(1)
+            db.execute(sql)
+            assert db.execute(f"SELECT {field} FROM live").fetchone() == (0,)
+        assert db.execute("SELECT ms FROM daily").fetchone() == (1234,)
+    workflow = (ROOT / ".github/workflows/build.yml").read_text()
+    assert ":core:testDebugUnitTest" in workflow
+    assert "app/build/outputs/apk/debug/app-debug.apk" in workflow
+    print(f"Source preflight passed: {len(files)} Kotlin files, {len(xml_files)} XML files, components, imports and migration SQL")
+    print("No build, dependency resolution, APK generation or device test was performed")
 
 
 if __name__ == "__main__":

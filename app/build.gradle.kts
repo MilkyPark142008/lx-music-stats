@@ -1,36 +1,21 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
-
 android {
     namespace = "com.lxstats"
-    compileSdk = 34
-
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
     defaultConfig {
         applicationId = "com.lxstats"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
-    buildFeatures {
-        buildConfig = true
-    }
-    testOptions {
-        unitTests.isIncludeAndroidResources = true
-    }
-
-    // 仓库内固定调试密钥：让 GitHub Actions 每次产出的 APK 签名一致，可直接覆盖安装
     signingConfigs {
         create("ci") {
             storeFile = file("debug.keystore")
@@ -41,16 +26,15 @@ android {
         }
     }
     buildTypes {
-        getByName("debug") {
-            signingConfig = signingConfigs.getByName("ci")
+        getByName("debug") { signingConfig = signingConfigs.getByName("ci") }
+        getByName("release") {
+            isMinifyEnabled = false
+            // Release signing must be provided by the distributor, not the public debug key.
         }
     }
 }
+dependencies { implementation(project(":core")) }
 
-dependencies {
-    // Shizuku 一键授权（手机端无线调试，无需电脑）；从 Maven Central 拉取
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.12.2")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }

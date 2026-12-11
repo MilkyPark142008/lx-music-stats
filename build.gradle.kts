@@ -1,4 +1,13 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies {
+        // Keep AGP's built-in Kotlin compiler compatible with runtime dependency metadata.
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
+    }
+}
+
 plugins {
-    id("com.android.application") version "8.1.4" apply false
-    id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+    id("com.android.application") version "9.5.0" apply false
+    id("com.android.library") version "9.5.0" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
 }

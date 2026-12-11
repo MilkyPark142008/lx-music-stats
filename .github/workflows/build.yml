@@ -17,21 +17,21 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: JDK 17
+      - name: JDK 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '25'
       - name: Validate Gradle wrapper and enable cache
         uses: gradle/actions/setup-gradle@v4
       - name: Project preflight
         shell: bash
         run: |
-          for f in gradlew gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties settings.gradle.kts app/build.gradle.kts app/debug.keystore app/src/main/AndroidManifest.xml; do
+          for f in gradlew gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties settings.gradle.kts core/build.gradle.kts app/build.gradle.kts app/debug.keystore app/src/main/AndroidManifest.xml; do
             test -s "$f" || { echo "::error::Missing project file: $f"; exit 1; }
           done
           chmod +x gradlew
@@ -50,13 +50,13 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null
           status=${PIPESTATUS[1]}
           test "$status" -eq 0 || exit "$status"
-          yes | "$SDKMANAGER" --sdk_root="$SDK" --install 'platform-tools' 'platforms;android-34' 'build-tools;34.0.0'
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --install 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0'
           status=${PIPESTATUS[1]}
           test "$status" -eq 0 || exit "$status"
       - name: Unit tests, lint and debug APK
         shell: bash
         run: |
-          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --stacktrace --no-daemon --console=plain 2>&1 | tee build.log
+          ./gradlew :core:testDebugUnitTest :core:lintDebug :app:lintDebug :app:assembleDebug --stacktrace --no-daemon --console=plain 2>&1 | tee build.log
       - name: Upload diagnostics and test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -64,8 +64,10 @@ jobs:
           name: build-diagnostics
           path: |
             build.log
+            core/build/reports/
             app/build/reports/
-            app/build/test-results/
+            core/build/test-results/
+            core/build/intermediates/lint_intermediate_text_report/
             app/build/intermediates/lint_intermediate_text_report/
           if-no-files-found: warn
           retention-days: 14
@@ -80,7 +82,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
