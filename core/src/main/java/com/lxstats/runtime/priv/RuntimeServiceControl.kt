@@ -3,7 +3,6 @@ package com.lxstats.runtime.priv
 import android.content.ComponentName
 import android.os.SystemClock
 import android.provider.Settings
-import com.lxstats.runtime.service.KeepAliveAccessibilityService
 import com.lxstats.StatsListenerService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay

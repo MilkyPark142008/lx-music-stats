@@ -38,6 +38,8 @@ def check():
     assert files, "No production Kotlin sources"
     for path in files:
         text = path.read_text()
+        imports = re.findall(r'^import\s+([^\n]+)', text, re.M)
+        assert len(imports) == len(set(imports)), f"Duplicate Kotlin import: {path.name}"
         package = re.search(r'^package\s+([\w.]+)', text, re.M).group(1)
         classes.update(package + "." + name for name in re.findall(r'\bclass\s+(\w+)', text))
         symbols = packages.setdefault(package, set())
@@ -102,6 +104,9 @@ def check():
     workflow = (ROOT / ".github/workflows/build.yml").read_text()
     assert ":core:testDebugUnitTest" in workflow
     assert "app/build/outputs/apk/debug/app-debug.apk" in workflow
+    assert "'platforms;android-37.0'" in workflow, "API 37 SDK package must include .0"
+    assert "'platforms;android-37'" not in workflow, "Invalid SDK package name"
+    assert "sdk-install.log" in workflow, "Missing SDK installation diagnostics"
     print(f"Source preflight passed: {len(files)} Kotlin files, {len(xml_files)} XML files, components, imports and migration SQL")
     print("No build, dependency resolution, APK generation or device test was performed")
 
